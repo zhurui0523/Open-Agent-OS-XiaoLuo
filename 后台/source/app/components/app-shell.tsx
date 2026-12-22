@@ -1,21 +1,75 @@
 "use client";
 
 import { LoaderCircle } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useIntentOS } from "../hooks/use-intent-os";
-import type { AccountUser } from "../types";
-import { AccountCenter } from "./account-center";
-import { AdminCenter } from "./admin-center";
+import type { AccountUser, AppView, ModelConnection, NodeKind } from "../types";
 import { AppDialogProvider } from "./app-dialog";
 import { AssetsView } from "./assets-view";
 import { AuthScreen } from "./auth-screen";
-import { CanvasFloatBar } from "./canvas-float-bar";
-import type { FloatBarAction } from "./canvas-float-bar";
+import { BrainWorkspaceView } from "./brain-workspace-view";
 import { CanvasToolbar } from "./canvas-toolbar";
 import { CanvasView } from "./canvas-view";
 import { CapabilitiesView } from "./capabilities-view";
+import { CapabilityHubView } from "./capability-hub-view";
+import { EcosystemView } from "./ecosystem-view";
+import { ModelLibraryView } from "./model-library-view";
+import { OsSectionView } from "./os-section-view";
+import { OsSidebar, type RecentConversation } from "./os-sidebar";
+import { OsTopbar, type OsArea } from "./os-topbar";
 import { SettingsCenter } from "./settings-center";
+import { UpdateBanner } from "./update-center";
 import { TaskCenter } from "./task-center";
+import { TrashView } from "./trash-view";
+import { watchDesktopReopen } from "../lib/desktop-window";
+
+type TaskWorkspaceUi = {
+  view: AppView;
+  brainDockOpen: boolean;
+  pluginsHubOpen: boolean;
+  hubRunningTabId: string | null;
+};
+
+const TASK_WORKSPACE_UI_KEY = "xiaoluo.task-workspace-ui.v1";
+
+/** 全局管理页：不展示任务级「画布 / 工作台 / 插件台 / AI Brain」导航 */
+const GLOBAL_LIBRARY_VIEWS = new Set<AppView>([
+  "abilities",
+  "agents",
+  "capabilities",
+  "apps",
+  "workflows",
+  "marketplace",
+  "models",
+  "assets",
+  "trash",
+]);
+
+const EMPTY_TASK_WORKSPACE_UI: TaskWorkspaceUi = {
+  view: "brain",
+  brainDockOpen: false,
+  pluginsHubOpen: false,
+  hubRunningTabId: null,
+};
+
+function readTaskWorkspaceUi(): Record<string, TaskWorkspaceUi> {
+  try {
+    const raw = JSON.parse(
+      window.localStorage.getItem(TASK_WORKSPACE_UI_KEY) || "{}",
+    ) as Record<string, TaskWorkspaceUi>;
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeTaskWorkspaceUi(map: Record<string, TaskWorkspaceUi>) {
+  try {
+    window.localStorage.setItem(TASK_WORKSPACE_UI_KEY, JSON.stringify(map));
+  } catch {
+    // 本地存储不可用时只保留当前会话内状态
+  }
+}
 
 function AuthenticatedShell({
   user,
@@ -27,58 +81,225 @@ function AuthenticatedShell({
   onLogout: () => void;
 }) {
   const os = useIntentOS();
-  const [accountOpen, setAccountOpen] = useState(false);
-  const [adminOpen, setAdminOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [rightRailWidth, setRightRailWidth] = useState(400);
+  /** 右侧对话器收放：收起后主区铺满，只留右上角一个气泡按钮 */
+  const [railCollapsed, setRailCollapsed] = useState(false);
+
+  const clampRailWidth = (width: number) => {
+    const viewport =
+      typeof window === "undefined" ? 1680 : window.innerWidth;
+    const navWidth = sidebarCollapsed ? 72 : 232;
+    const maxWidth = Math.min(560, viewport - navWidth - 320);
+    return Math.min(560, Math.max(280, Math.min(width, maxWidth)));
+  };
+
+  useEffect(() => {
+    const fitRail = () => {
+      setRightRailWidth((width) => clampRailWidth(width));
+    };
+    fitRail();
+    window.addEventListener("resize", fitRail);
+    return () => window.removeEventListener("resize", fitRail);
+  }, [sidebarCollapsed]);
+
+  // 对话器识别到接口文档后发事件过来：切到「模型库 → 已使用」，带正文打开文档导入
+  useEffect(() => {
+    const onImportApiDoc = (event: Event) => {
+      const text = (event as CustomEvent<{ text?: string }>).detail?.text ?? "";
+      if (!text.trim()) return;
+      setApiDocSeed(text);
+      setSettingsOpen(false);
+      navigate("models");
+    };
+    window.addEventListener("xiaoluo:import-api-doc", onImportApiDoc);
+    return () =>
+      window.removeEventListener("xiaoluo:import-api-doc", onImportApiDoc);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [taskCenterOpen, setTaskCenterOpen] = useState(false);
+  // 对话器里粘了接口文档时，直接带着正文打开「模型库 → 已使用 → 文档导入」
+  const [apiDocSeed, setApiDocSeed] = useState("");
+  const [tasksOpen, setTasksOpen] = useState(false);
   /** 小逻结果面板开关：左侧工具栏与画布共享 */
   const [brainDockOpen, setBrainDockOpen] = useState(false);
   // 插件台是画布上独立的一屏，和结果面板抢同一块地方；浮条要常驻，这两份状态只能放在这
   const [pluginsHubOpen, setPluginsHubOpen] = useState(false);
   // 插件台里正在跑哪块面板，null = 清单
   const [hubRunningTabId, setHubRunningTabId] = useState<string | null>(null);
+  // 每个工作任务各自记住自己停留的 AI Brain / 画布 / 工作台 / 插件台
+  const [taskWorkspaceUi, setTaskWorkspaceUi] = useState<
+    Record<string, TaskWorkspaceUi>
+  >(() => readTaskWorkspaceUi());
 
-  /**
-   * 浮条那颗插件台按钮是三态的：没开就开、正在跑面板就退回清单，只有已经在清单时才关掉。
-   * 从别的屏点它要先切回画布，不然那一屏根本不在屏幕上。
-   */
-  function handleFloatBarAction(action: FloatBarAction) {
-    switch (action) {
-      case "brain-dock":
-        os.setView("canvas");
-        setPluginsHubOpen(false);
-        setBrainDockOpen(true);
-        break;
-      case "canvas-surface":
-        os.setView("canvas");
-        setPluginsHubOpen(false);
-        setBrainDockOpen(false);
-        break;
-      case "plugins-hub":
-        if (os.view !== "canvas" || !pluginsHubOpen || hubRunningTabId !== null) {
-          os.setView("canvas");
-          setHubRunningTabId(null);
-          setPluginsHubOpen(true);
-          setBrainDockOpen(false);
-          break;
-        }
-        setPluginsHubOpen(false);
-        break;
-      case "assets":
-        os.setView("assets");
-        break;
-      case "capabilities":
-        os.setView("capabilities");
-        break;
-      // 这两屏现在也带着浮条，按钮就在弹层上面，所以再点一次要能收掉
-      case "task-center":
-        setTaskCenterOpen((open) => !open);
-        break;
-      case "settings":
-        setSettingsOpen((open) => !open);
-        break;
+  const runningCount = os.nodes.filter((node) => node.status === "running").length;
+
+  /** 工作任务的工作区状态按对话 id 记，不按项目记：一个项目下多个任务不能共用同一份面板状态 */
+  function currentTaskUiKey() {
+    return os.conversationId || os.projectId || "";
+  }
+
+  function currentTaskWorkspaceUi(): TaskWorkspaceUi {
+    return {
+      view: os.view,
+      brainDockOpen,
+      pluginsHubOpen,
+      hubRunningTabId,
+    };
+  }
+
+  function rememberTaskWorkspaceUi() {
+    // 全局页不属于任何工作任务，进入时不能把它当成任务的工作区状态存下来
+    const key = currentTaskUiKey();
+    if (!key || GLOBAL_LIBRARY_VIEWS.has(os.view)) return taskWorkspaceUi;
+    const next = {
+      ...taskWorkspaceUi,
+      [key]: currentTaskWorkspaceUi(),
+    };
+    setTaskWorkspaceUi(next);
+    writeTaskWorkspaceUi(next);
+    return next;
+  }
+
+  function applyTaskWorkspaceUi(
+    taskId?: string,
+    map: Record<string, TaskWorkspaceUi> = taskWorkspaceUi,
+  ) {
+    const target = taskId ? map[taskId] : undefined;
+    // 历史数据可能把「能力库 / 文件存储 / 回收站」写进任务状态，打开任务时必须回到任务页
+    const ui =
+      target && !GLOBAL_LIBRARY_VIEWS.has(target.view)
+        ? target
+        : EMPTY_TASK_WORKSPACE_UI;
+    os.setView(ui.view);
+    setBrainDockOpen(ui.brainDockOpen);
+    // 空插件台只是「还没选插件」的占位，不该被当成任务落点恢复
+    setPluginsHubOpen(ui.pluginsHubOpen && Boolean(ui.hubRunningTabId));
+    setHubRunningTabId(ui.hubRunningTabId);
+  }
+
+  async function switchTask(task: RecentConversation) {
+    const savedMap = rememberTaskWorkspaceUi();
+    await os.openTask(task);
+    applyTaskWorkspaceUi(task.id, savedMap);
+  }
+
+  useEffect(() => {
+    const key = currentTaskUiKey();
+    if (!key || GLOBAL_LIBRARY_VIEWS.has(os.view)) return;
+    setTaskWorkspaceUi((current) => {
+      const next = {
+        ...current,
+        [key]: currentTaskWorkspaceUi(),
+      };
+      writeTaskWorkspaceUi(next);
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [os.conversationId, os.projectId, os.view, brainDockOpen, pluginsHubOpen, hubRunningTabId]);
+
+  useEffect(() => {
+    if (GLOBAL_LIBRARY_VIEWS.has(os.view)) {
+      setSidebarCollapsed(false);
+    }
+  }, [os.view]);
+
+  function navigate(view: AppView) {
+    if (view === "tasks") {
+      setTasksOpen(true);
+      return;
+    }
+    os.setView(view);
+    if (GLOBAL_LIBRARY_VIEWS.has(view)) {
+      setSidebarCollapsed(false);
+    }
+    if (view !== "canvas") {
+      setBrainDockOpen(false);
+      setPluginsHubOpen(false);
     }
   }
+
+  /** 顶栏四个大功能导航：AI Brain / 画布 / 结果面板 / 插件台。 */
+  const activeArea: OsArea | null =
+    pluginsHubOpen
+      ? "plugins"
+      : brainDockOpen
+        ? "result"
+        : os.view === "canvas"
+          ? "canvas"
+          : os.view === "brain"
+            ? "brain"
+            : null;
+
+  /** 应用列表里的内置应用（原型 / 导图）：切到画布并直接在插件台跑起来 */
+  function runBuiltinAppInHub(tabId: string) {
+    rememberTaskWorkspaceUi();
+    os.setView("canvas");
+    setBrainDockOpen(false);
+    setPluginsHubOpen(true);
+    setHubRunningTabId(tabId);
+  }
+
+  /** 模型库卡片上的「调用」：切回画布，用这个模型新建一个对应模态的节点 */
+  function useModelInCanvas(model: ModelConnection) {
+    const kind = (model.modalities?.[0] ?? "text") as NodeKind;
+    navigate("canvas");
+    os.addNode(kind, undefined, { modelId: model.id, title: model.name });
+  }
+
+  function selectArea(area: OsArea) {
+    if (area === "brain") {
+      os.setView("brain");
+      setBrainDockOpen(false);
+      setPluginsHubOpen(false);
+      return;
+    }
+    if (area === "canvas") {
+      os.setView("canvas");
+      setBrainDockOpen(false);
+      setPluginsHubOpen(false);
+      return;
+    }
+    if (area === "result") {
+      os.setView("canvas");
+      setPluginsHubOpen(false);
+      setBrainDockOpen(true);
+      return;
+    }
+    os.setView("canvas");
+    setBrainDockOpen(false);
+    setHubRunningTabId(null);
+    setPluginsHubOpen(true);
+  }
+
+  useEffect(() => {
+    if (window.matchMedia("(max-width: 1280px)").matches) {
+      setSidebarCollapsed(true);
+    }
+  }, []);
+
+  // 无论是网页版刷新/重新打开，还是客户端启动，默认都落在插件台清单：
+  // 显示左侧插件列表与「从左侧选择一个插件」占位，不自动打开任何插件。
+  useEffect(() => {
+    const query = new URLSearchParams(window.location.search);
+    if (query.get("view") === "capabilities" || query.has("workflow")) return;
+    setPluginsHubOpen(true);
+    setHubRunningTabId(null);
+    setBrainDockOpen(false);
+    os.setView("canvas");
+  }, [os.setView]);
+
+  // 桌面端关窗只是隐藏到托盘，重新打开时渲染进程状态还在，会停在上一次的页面。
+  // 只有「收进托盘后又被唤起」这一条路径才回到插件台（不打开任何插件）；
+  // 切到别的窗口再切回来、或者被别的窗口挡住，一律不动用户当前所在的页面。
+  useEffect(() => {
+    return watchDesktopReopen(() => {
+      setPluginsHubOpen(true);
+      setHubRunningTabId(null);
+      setBrainDockOpen(false);
+      os.setView("canvas");
+    });
+  }, [os.setView]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -134,40 +355,117 @@ function AuthenticatedShell({
 
   return (
     <div
-      className={`app-shell theme-${os.preferences.canvasBackground} ${
-        os.view === "canvas" ? "is-canvas-view" : ""
-      }${os.view === "canvas" && os.consoleOpen ? " is-intent-docked" : ""}${
-        brainDockOpen ? " is-brain-dock-open" : ""
+      className={`app-shell theme-${os.preferences.canvasBackground}${
+        sidebarCollapsed ? " is-sidebar-collapsed" : ""
+      }${
+        os.view === "canvas" ? " is-canvas-view" : ""
+      }${
+        os.view === "brain" ? " is-brain-view" : ""
+      }${
+        os.view === "canvas" ? " is-intent-docked" : ""
+      }${brainDockOpen ? " is-brain-dock-open" : ""}${
+        pluginsHubOpen ? " is-plugins-hub-open" : ""
+      }${
+        pluginsHubOpen && !hubRunningTabId ? " is-plugins-hub-idle" : ""
+      }${
+        GLOBAL_LIBRARY_VIEWS.has(os.view) ? " is-global-library" : ""
       }`}
       data-theme={os.preferences.canvasBackground}
+      style={{ "--brain-rail-width": `${rightRailWidth}px` } as CSSProperties}
     >
-      <CanvasToolbar
+      <OsSidebar
         currentView={os.view}
-        activeTool={os.activeTool}
-        drawerOpen={os.drawerOpen}
-        onToolChange={os.setActiveTool}
-        onToggleMultiSelect={() => {
-          if (os.activeTool === "multi-select") {
-            os.setActiveTool("select");
-            os.setSelectedNodeId(os.selectedNodeId);
+        runningCount={runningCount}
+        systemActive={settingsOpen}
+        onNavigate={navigate}
+        onOpenSettings={() => {
+          setApiDocSeed("");
+          setSettingsOpen(true);
+        }}
+        recentConversations={os.conversationHistory}
+        activeConversationId={os.conversationId}
+        historyCanvasId={os.activeCanvasId}
+        onFetchHistory={os.fetchConversationHistory}
+        onSelectConversation={(task) => {
+          void switchTask(task).catch((error) => {
+            console.error("切换工作任务失败", error);
+          });
+        }}
+        onRenameConversation={os.renameConversation}
+        onDeleteTask={os.deleteTask}
+        onNewTask={async () => {
+          rememberTaskWorkspaceUi();
+          try {
+            await os.createTaskWorkspace();
+          } catch (error) {
+            console.error("新建工作任务失败", error);
             return;
           }
-          os.setActiveTool("multi-select");
+          applyTaskWorkspaceUi();
         }}
-        onToggleDrawer={() => {
-          const alreadyOnCanvas = os.view === "canvas";
-          os.setView("canvas");
-          os.setDrawerOpen(alreadyOnCanvas ? !os.drawerOpen : true);
-        }}
-        onNavigate={os.setView}
       />
 
-      <main
-        className="app-main"
-        style={{
-          top: os.view === "canvas" ? 0 : "clamp(9px, 1.25vw, 16px)",
-        }}
-      >
+      {!GLOBAL_LIBRARY_VIEWS.has(os.view) && (
+        <OsTopbar
+          onNavigate={navigate}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={() => setSidebarCollapsed((collapsed) => !collapsed)}
+          activeArea={activeArea}
+          onSelectArea={selectArea}
+          areasHidden={false}
+        />
+      )}
+
+      {os.view === "canvas" && (
+        <CanvasToolbar
+          currentView={os.view}
+          activeTool={os.activeTool}
+          onToolChange={os.setActiveTool}
+          onToggleMultiSelect={() => {
+            if (os.activeTool === "multi-select") {
+              os.setActiveTool("select");
+              return;
+            }
+            os.setActiveTool("multi-select");
+          }}
+          onNavigate={os.setView}
+        />
+      )}
+
+      <main className="app-main os-main">
+        {os.view === "brain" && (
+          <BrainWorkspaceView
+            os={os}
+            onNavigate={navigate}
+            railWidth={rightRailWidth}
+            onRailResize={(width) => setRightRailWidth(clampRailWidth(width))}
+            railCollapsed={railCollapsed}
+            onRailCollapsedChange={setRailCollapsed}
+            onOpenRuns={() => setTasksOpen(true)}
+          />
+        )}
+        {[
+          "abilities",
+          "agents",
+          "capabilities",
+          "apps",
+          "workflows",
+          "marketplace",
+        ].includes(os.view) && (
+          <CapabilityHubView
+            os={os}
+            user={user}
+            activeView={os.view}
+            onNavigate={navigate}
+            onRunBuiltinApp={runBuiltinAppInHub}
+          />
+        )}
+        {os.view === "factory" && (
+          <OsSectionView mode="factory" os={os} onNavigate={navigate} />
+        )}
+        {os.view === "developer" && (
+          <EcosystemView os={os} initialTab="developer" hideMarketplace />
+        )}
         {os.view === "canvas" && (
           <CanvasView
             os={os}
@@ -179,6 +477,14 @@ function AuthenticatedShell({
             onHubRunningTabIdChange={setHubRunningTabId}
           />
         )}
+        {os.view === "models" && (
+          <ModelLibraryView
+            os={os}
+            onUseModel={useModelInCanvas}
+            initialUsedDoc={apiDocSeed}
+            onUsedDocConsumed={() => setApiDocSeed("")}
+          />
+        )}
         {os.view === "assets" && (
           <AssetsView
             workspaceId={os.workspaceId}
@@ -187,50 +493,32 @@ function AuthenticatedShell({
             }}
           />
         )}
-        {os.view === "capabilities" && (
-          <CapabilitiesView os={os} user={user} />
+        {os.view === "trash" && (
+          <TrashView
+            workspaceId={os.workspaceId}
+            onChanged={() => {
+              void os.fetchConversationHistory();
+            }}
+          />
         )}
       </main>
 
-      {/* 挂在壳上而不是画布里，所以资产中心 / 能力中心 / 运行详情 / 设置 这几屏也一直在 */}
-      <CanvasFloatBar
-        currentView={os.view}
-        brainDockOpen={brainDockOpen}
-        pluginsHubOpen={pluginsHubOpen}
-        taskCenterOpen={taskCenterOpen}
-        settingsOpen={settingsOpen}
-        onAction={handleFloatBarAction}
-      />
+      <UpdateBanner user={user} />
 
-      {taskCenterOpen && (
-        <TaskCenter
-          workspaceId={os.workspaceId}
-          onClose={() => setTaskCenterOpen(false)}
-        />
-      )}
-      {accountOpen && (
-        <AccountCenter user={user} onClose={() => setAccountOpen(false)} />
-      )}
-      {adminOpen && user.platformRole === "system_admin" && (
-        <AdminCenter user={user} onClose={() => setAdminOpen(false)} />
-      )}
       {settingsOpen && (
         <SettingsCenter
           os={os}
           user={user}
           onUserUpdate={onUserUpdate}
-          onOpenAccount={() => {
-            setSettingsOpen(false);
-            setAccountOpen(true);
-          }}
-          onOpenAdmin={() => {
-            if (user.platformRole !== "system_admin") return;
-            setSettingsOpen(false);
-            setAdminOpen(true);
-          }}
           onLogout={onLogout}
-          onClose={() => setSettingsOpen(false)}
+          onClose={() => {
+            setSettingsOpen(false);
+            setApiDocSeed("");
+          }}
         />
+      )}
+      {tasksOpen && (
+        <TaskCenter workspaceId={os.workspaceId} onClose={() => setTasksOpen(false)} />
       )}
     </div>
   );
@@ -289,7 +577,7 @@ function AppShellContent() {
     return (
       <main className="app-loading">
         <LoaderCircle className="spin" size={24} />
-        <span>正在连接小逻Agent OS 云端内核</span>
+        <span>正在连接open AI agent OS 云端内核</span>
       </main>
     );
   }

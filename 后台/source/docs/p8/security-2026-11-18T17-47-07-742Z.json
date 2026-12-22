@@ -1,0 +1,85 @@
+{
+  "stage": "P8.2",
+  "generatedAt": "2026-11-18T17:47:07.742Z",
+  "baseUrl": "http://127.0.0.1:3000",
+  "summary": {
+    "total": 12,
+    "passed": 10,
+    "failed": 2,
+    "risk": "P0/P1"
+  },
+  "checks": [
+    {
+      "id": "SEC-01",
+      "name": "未鉴权不能读取信任中心",
+      "passed": true,
+      "evidence": "HTTP 401"
+    },
+    {
+      "id": "SEC-02",
+      "name": "未鉴权不能读取 API Key",
+      "passed": true,
+      "evidence": "HTTP 401"
+    },
+    {
+      "id": "SEC-03",
+      "name": "API Key 不能访问系统管理员接口",
+      "passed": true,
+      "evidence": "HTTP 401"
+    },
+    {
+      "id": "SEC-04",
+      "name": "API Key 不能跨工作区读取",
+      "passed": true,
+      "evidence": "HTTP 403"
+    },
+    {
+      "id": "SEC-05",
+      "name": "登录不接受 SQL 注入",
+      "passed": true,
+      "evidence": "HTTP 401"
+    },
+    {
+      "id": "SEC-06",
+      "name": "连续失败登录触发限流",
+      "passed": true,
+      "evidence": "第 11 次返回 429"
+    },
+    {
+      "id": "SEC-07",
+      "name": "未签名 Package 被拒绝",
+      "passed": true,
+      "evidence": "HTTP 400"
+    },
+    {
+      "id": "SEC-08",
+      "name": "伪造签名 Package 被拒绝",
+      "passed": false,
+      "evidence": "HTTP 401"
+    },
+    {
+      "id": "SEC-09",
+      "name": "路径穿越/非法运行入口被标记",
+      "passed": true,
+      "evidence": "HTTP 200, risk=?, issues=0"
+    },
+    {
+      "id": "SEC-10",
+      "name": "应用返回 CSP / HSTS / nosniff / frame 限制",
+      "passed": false,
+      "evidence": "CSP=default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self' h…"
+    },
+    {
+      "id": "SEC-11",
+      "name": "开发者接口不回显明文 Key",
+      "passed": true,
+      "evidence": "overview=200, keys=401"
+    },
+    {
+      "id": "SEC-12",
+      "name": "API Key 仅存 SHA-256 摘要",
+      "passed": true,
+      "evidence": "文件 1517 字节，未含明文"
+    }
+  ]
+}

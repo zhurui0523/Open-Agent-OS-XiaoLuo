@@ -104,6 +104,7 @@ function downloadFileOnce(task, file) {
       file.received = resumeFrom;
     }
     const total = Number(res.headers["content-length"] || 0) + file.received;
+    if (total > 0 && !task.totalBytes) task.totalBytes = total;
     file.total = total || file.sizeBytes;
     const out = createWriteStream(file.partPath, { flags: res.statusCode === 200 ? "w" : "a" });
     let lastEmit = 0;

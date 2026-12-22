@@ -12,18 +12,28 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { seedUserSkills, seedOfficialMarket } from "./seed-skills";
+import { seedUserSkills } from "./seed-skills";
 import { openPty, probePty, type PtyHandle } from "./pty-adapter";
 import { provisionService, readServiceInfos, recheckHealth } from "../../shared/service-provision.mjs"; // SVCB0
+import { WORKSPACE_ROOT, brainWorkspaceRoot, sanitizeOwner } from "./workspace-paths";
+export { brainWorkspaceRoot } from "./workspace-paths";
+export {
+  listSkillMarket,
+  readSkillListingContent,
+  installSkillFromMarket,
+  listAdminSkillMarket,
+  publishAdminSkillMarket,
+  unpublishAdminSkillMarket,
+  type SkillMarketListing,
+  type AdminSkillMarketListing,
+} from "./skill-market";
 
 /**
  * 工作区落点：默认跟随进程 cwd，可用 XIAOLUO_WORKSPACE_ROOT 覆盖。
  * 为什么必须可覆盖：Windows 低完整性沙箱要求工作区落在「当前用户自有」的目录；
  * 代码仓（D:\projects\... 这类继承系统 ACL 的目录）打不了 Low 标签，MIC 档会一直降级成普通进程。
+ * 根目录与 owner 规则统一收口在 workspace-paths。
  */
-const WORKSPACE_ROOT = process.env.XIAOLUO_WORKSPACE_ROOT
-  ? path.resolve(process.env.XIAOLUO_WORKSPACE_ROOT)
-  : path.join(process.cwd(), ".data", "brain-workspace");
 const MAX_READ_BYTES = 4 * 1024 * 1024;
 const MAX_WRITE_BYTES = 512 * 1024;
 const MAX_LIST_ENTRIES = 300;
@@ -37,15 +47,6 @@ const MAX_FIND_RESULTS = 200;
 const SKIP_SEARCH_DIRS = new Set(["node_modules", ".git", ".output"]);
 
 const execFileAsync = promisify(execFile);
-
-function sanitizeOwner(userId: string): string {
-  return userId.replace(/[^A-Za-z0-9._-]/g, "_") || "anonymous";
-}
-
-/** 用户的隔离持久工作区根目录（可能尚未创建） */
-export function brainWorkspaceRoot(userId: string): string {
-  return path.join(WORKSPACE_ROOT, sanitizeOwner(userId), "workspace");
-}
 
 export async function ensureWorkspace(userId: string): Promise<string> {
   const root = brainWorkspaceRoot(userId);
@@ -141,7 +142,11 @@ export async function listSandboxDir(
   mode?: string,
 ): Promise<SandboxFileEntry[]> {
   const dir = resolveWithMode(userId, relPath, mode, false);
-  const entries = await fs.readdir(dir, { withFileTypes: true });
+  const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error) => {
+    // 产物目录尚未生成时按空目录处理，避免导图/原型首屏直接报“文件操作失败”
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw error;
+  });
   const prefix = relPath && relPath !== "." ? relPath.replace(/\/+$/, "") + "/" : "";
   const rows: SandboxFileEntry[] = [];
   for (const entry of entries.slice(0, MAX_LIST_ENTRIES)) {
@@ -216,6 +221,21 @@ async function writeFileAtomic(file: string, data: string | Buffer): Promise<voi
     await fs.rm(tmp, { force: true }).catch(() => {});
     await fs.writeFile(file, data as never, typeof data === "string" ? "utf8" : undefined);
     void error;
+  }
+}
+
+/** 工作区内路径是否存在且为文件（端口层查文件别自己 import node:fs，统一走沙箱层） */
+export async function sandboxPathExists(
+  userId: string,
+  relPath: string,
+  mode?: string,
+): Promise<boolean> {
+  try {
+    const target = resolveWithMode(userId, relPath, mode, false);
+    const info = await fs.stat(target);
+    return info.isFile();
+  } catch {
+    return false;
   }
 }
 
@@ -1417,7 +1437,13 @@ export async function writeBrainStdinSession(
       try { rec.child?.stdin?.end(); } catch { /* 已退出 */ }
       await waitForSessionOutput(rec, { sinceChars, startedAt, waitMs: 1_000 });
     }
-    if (rec.status !== "exited" && rec.pid > 0) killTree(rec.pid);
+    if (rec.status !== "exited" && rec.pid > 0) {
+      // 宽限期到点仍未退出，强制杀进程树后立即按已结束记账，不等异步 close 事件抢跑
+      killTree(rec.pid);
+      rec.status = "exited";
+      if (rec.exitCode === undefined) rec.exitCode = 1;
+      rec.lastOutputAt = Date.now();
+    }
     sessionRegistry().delete(rec.id);
   } else {
     await waitForSessionOutput(rec, { sinceChars, startedAt, waitMs: opts?.waitMs ?? SESSION_DEFAULT_WAIT_MS });
@@ -1539,111 +1565,6 @@ export async function runSandboxedGit(
   }
 }
 
-// ===================== 技能市场：SKILL.md 轻量流通层 =====================
-// 安装不走 packages 重体系（签名+trust 审核），文件式直存 .data/brain-workspace/.market（发布/下架已下线），
-// 装/读同一套 SKILL.md frontmatter 契约，任何小逻实例原样吃回。
-const MARKET_ROOT = path.join(WORKSPACE_ROOT, ".market");
-const SKILL_MARKET_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const SKILL_FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
-
-export interface SkillMarketListing {
-  name: string;
-  description: string;
-  publisherId: string;
-  publisherName: string;
-  publishedAt: string;
-  localCopy: boolean;
-}
-
-function parseSkillFrontmatter(raw: string): { name: string; description: string; body: string } {
-  const m = raw.match(SKILL_FRONTMATTER_RE);
-  if (!m) throw new Error("SKILL.md 缺少 frontmatter（--- name/description ---）");
-  const pick = (key: string) => {
-    const hit = m[1].match(new RegExp("^" + key + ":\\s*(.+)$", "m"));
-    return hit ? hit[1].trim() : "";
-  };
-  return { name: pick("name"), description: pick("description"), body: (m[2] ?? "").trim() };
-}
-
-/** 浏览技能市场：聚合所有发布者目录；mine 只影响 localCopy 判定 */
-export async function listSkillMarket(mine: string): Promise<SkillMarketListing[]> {
-  const rows: SkillMarketListing[] = [];
-  await seedOfficialMarket(MARKET_ROOT).catch(() => {});
-  let publishers: string[] = [];
-  try {
-    publishers = await fs.readdir(MARKET_ROOT);
-  } catch {
-    return rows;
-  }
-  for (const owner of publishers.slice(0, 60)) {
-    const ownerDir = path.join(MARKET_ROOT, owner);
-    let skills: string[] = [];
-    try {
-      skills = await fs.readdir(ownerDir);
-    } catch {
-      continue;
-    }
-    for (const skillName of skills.slice(0, 60)) {
-      const dir = path.join(ownerDir, skillName);
-      let meta: { publisherName?: string; publishedAt?: string; publisherId?: string } = {};
-      try {
-        meta = JSON.parse(await fs.readFile(path.join(dir, "meta.json"), "utf8"));
-      } catch { /* meta 缺失按空元数据兜底 */ }
-      let description = "";
-      let displayName = skillName;
-      try {
-        const parsed = parseSkillFrontmatter(await fs.readFile(path.join(dir, "SKILL.md"), "utf8"));
-        description = parsed.description;
-        displayName = parsed.name || skillName;
-      } catch { /* 坏条目跳过描述但仍展示 */ }
-      let localCopy = false;
-      try {
-        await fs.access(path.join(brainWorkspaceRoot(mine), "skills", skillName, "SKILL.md"));
-        localCopy = true;
-      } catch { /* 未安装 */ }
-      rows.push({
-        name: skillName,
-        description,
-        publisherId: meta.publisherId ?? owner,
-        publisherName: meta.publisherName ?? displayName,
-        publishedAt: meta.publishedAt ?? "",
-        localCopy,
-      });
-    }
-  }
-  rows.sort((a, b) => b.publishedAt.localeCompare(a.publishedAt));
-  return rows;
-}
-
-/** 读取：返回共享技能库某条 listing 的 SKILL.md 正文（对话器 install_skill 直接安装用） */
-export async function readSkillListingContent(publisherId: string, skillName: string): Promise<string> {
-  const name = (skillName || "").trim();
-  if (!SKILL_MARKET_NAME_RE.test(name)) throw new Error("技能名非法");
-  const owner = sanitizeOwner(publisherId);
-  const source = path.join(MARKET_ROOT, owner, name, "SKILL.md");
-  const raw = await fs.readFile(source, "utf8").catch(() => "");
-  if (!raw) throw new Error("共享技能库中不存在该技能（可能已被发布者下架）");
-  return raw;
-}
-
-/** 安装：市场 SKILL.md → 本人工作区 skills/<name>/；本地已有同名拒绝（与 install_plugin 一致） */
-export async function installSkillFromMarket(userId: string, publisherId: string, skillName: string): Promise<void> {
-  const name = (skillName || "").trim();
-  if (!SKILL_MARKET_NAME_RE.test(name)) throw new Error("技能名非法");
-  const owner = sanitizeOwner(publisherId);
-  const source = path.join(MARKET_ROOT, owner, name, "SKILL.md");
-  const raw = await fs.readFile(source, "utf8").catch(() => "");
-  if (!raw) throw new Error("市场中不存在该技能（可能已被发布者下架）");
-  const targetDir = path.join(brainWorkspaceRoot(userId), "skills", name);
-  try {
-    await fs.access(path.join(targetDir, "SKILL.md"));
-    throw new Error("本地已存在同名技能 skills/" + name + "，请先改名或删除后再安装");
-  } catch (e) {
-    if (e instanceof Error && e.message.startsWith("本地已存在")) throw e;
-  }
-  await fs.mkdir(targetDir, { recursive: true });
-  await fs.writeFile(path.join(targetDir, "SKILL.md"), raw, "utf8");
-}
 // ---------- setup_service：本地服务搭建服务端通道（哨兵 SVC1） ----------
 export async function setupBrainService(userId: string, payload: Record<string, unknown>) {
   const root = await ensureWorkspace(userId);

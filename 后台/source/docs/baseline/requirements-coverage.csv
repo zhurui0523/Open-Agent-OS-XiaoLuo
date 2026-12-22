@@ -1,9 +1,25 @@
 requirement,test_file,status
 20 条任务描述：检索命中率 ≥ 90%（模型不该靠猜工具名）,tests/tool-surface.test.mjs,已声明用例
 401 的 WWW-Authenticate 能解析出 resource_metadata 与 scope,tests/mcp-oauth.test.mjs,已声明用例
+8.5 agent/graph 与 agent/messages：图随快照恢复，消息板按上限给,tests/brain-ecosystem-rpc.test.mjs,已声明用例
+8.5 图/身份：根身份 + 委派边，restore 后身份与续号都对,tests/brain-agent-org.test.mjs,已声明用例
+8.5 存档：ChatAgent serialize/resume 带得回图与消息板,tests/brain-agent-org.test.mjs,已声明用例
+ACP session：内置 stdio MCP 工具调用/资源读取 + 音频 prompt 贯通,tests/p1-acp-full.test.mjs,已声明用例
+ACP 传输：WebSocket 与 Unix socket 均可完成 JSON-RPC 握手与会话,tests/p1-acp-full.test.mjs,已声明用例
+ACP 扩展：session/load、图片+嵌入上下文、request_permission、并发 prompt 排队,tests/p1-acp-extension.test.mjs,已声明用例
+ACP 桥接：协议方法识别、prompt 转文本、事件转 session/update、停止理由,tests/p0-alignment.test.mjs,已声明用例
+ACP 音频：user 消息的 audio 映射为 OpenAI input_audio,tests/p1-acp-full.test.mjs,已声明用例
+Agent 配置、凭据、插件权限合并成一页,tests/settings-merged-pages.test.mjs,已声明用例
 CONNECT 隧道：白名单内放行且数据能通，名单外 403 并留审计,tests/brain-egress-proxy.test.mjs,已声明用例
+ChatAgent 写工具执行异常：已 started 未 completed → 恢复计划标为需确认,tests/p1-tool-recovery-batch.test.mjs,已声明用例
+ChatAgent 收尾前跑正式验收：未通过自动返工，通过后带评估结果收口,tests/work-task-evaluator.test.mjs,已声明用例
+ChatAgent 验收返工有上限：连续不通过不陷入死循环，返回未通过评估,tests/work-task-evaluator.test.mjs,已声明用例
+Coding Session 跨轮持久化：仓库、文件、验收命令、最近验证都进快照,tests/brain-coding-session.test.mjs,已声明用例
+Creation Factory 模板规格自带步骤/验收/边界，并通过质量测试门禁,tests/capability-creation.test.mjs,已声明用例
 DALL-E 3 probe accepts the full generation endpoint,tests/model-adapters.test.mjs,已声明用例
 DALL-E compatible image model keeps a full chat endpoint and uses chat format,tests/model-adapters.test.mjs,已声明用例
+ExecPolicy 持久化与命令闸门始终允许（批准才守规则）,tests/p0-acceptance-extra.test.mjs,已声明用例
+ExecPolicy：规则匹配、deny 优先、内置 blocked 不可覆盖、危险前缀被拒绝,tests/p0-alignment.test.mjs,已声明用例
 Gemini requests carry the gateway key without losing the streaming path,tests/model-input-constraints.test.mjs,已声明用例
 GitHub import adds a default panel only for panel-less sandbox UIs,tests/package-import.test.mjs,已声明用例
 GitHub import preserves plugin-provided panel configuration,tests/package-import.test.mjs,已声明用例
@@ -11,19 +27,49 @@ GitHub import resolves immutable commits without the GitHub API,tests/package-im
 GitHub import self-hosts a sandbox UI whose runtime entry is missing,tests/package-import.test.mjs,已声明用例
 GitHub import supports arbitrary repositories and generates an adapter,tests/package-import.test.mjs,已声明用例
 HTTP 响应解析：JSON 与 SSE 两种都认，坏行跳过,tests/mcp-oauth.test.mjs,已声明用例
+HttpChatStore 用 adoptFrom 把画布旧线程并入任务线程,tests/chat-store-adopt.test.mjs,已声明用例
 Intent planner detects gaps and validates a real branching DAG,tests/intent-and-canvas-scale.test.mjs,已声明用例
+Job Object：主命令退出后后台孙进程被整树清理,tests/windows-sandbox-hardening.test.mjs,已声明用例
+L0 ABAC engine keeps deny rules for sensitive resources,tests/l0-kernel.test.mjs,已声明用例
+"L0 exposes supervisor, outbox and ABAC control-plane routes",tests/l0-kernel.test.mjs,已声明用例
+"L1 exposes state machine, router and evaluation routes",tests/l1-orchestration.test.mjs,已声明用例
+MCP 内置客户端：streamable HTTP 与旧版 SSE 传输,tests/p1-acp-full.test.mjs,已声明用例
 MCP 清单跟着宿主重谈：换服务器才换工具，描述改了不重搭端口面,tests/brain-app-server.test.mjs,已声明用例
 MCP 调用搬到线上：port=mcp call=callTool 带公开名与参数，宿主回执原样进上下文,tests/brain-app-server.test.mjs,已声明用例
+MIC 低完整性生效，且父进程密钥环境变量不进入沙箱子进程,tests/windows-sandbox-hardening.test.mjs,已声明用例
 OpenAI Responses output text is extracted from output message content,tests/model-adapters.test.mjs,已声明用例
 OpenAI Responses probe uses the Responses API request format,tests/model-adapters.test.mjs,已声明用例
+P0-1 双写：JSONL 与 MySQL 投影同时写入，重复写幂等,tests/p0-session-events.test.mjs,已声明用例
+P0-1 快照差异写入事件流后可由投影完整重建（含压缩归档）,tests/p0-session-events.test.mjs,已声明用例
+P0-1 读路径：优先 DB 投影，JSONL 损坏时仍能完整回放并重建上下文,tests/p0-session-events.test.mjs,已声明用例
+P0-1 降级：DB 写入/读取失败不阻断事件追加，自动回退 JSONL,tests/p0-session-events.test.mjs,已声明用例
+P1-6 服务 seam：默认 provider 可解析，profile 覆盖不改调用方,tests/p1-capabilities.test.mjs,已声明用例
+P1-6 服务注册表：注销/热替换与未注册返回 undefined,tests/p1-capabilities.test.mjs,已声明用例
+P1-7 压缩事件保留旧消息归档，可回放,tests/p1-capabilities.test.mjs,已声明用例
+P1-7 结构化压缩锚点：抽取目标/验收/愿望/文件/未完成项并补齐摘要漏项,tests/p1-capabilities.test.mjs,已声明用例
+P1-8 多 Agent 生命周期：父子关系、深度/并发上限、取消级联,tests/p1-capabilities.test.mjs,已声明用例
+P1-9 Manifest hooks：旧包缺省为空，新声明归一化且拒绝无效事件,tests/p1-capabilities.test.mjs,已声明用例
+P2-12 AgentSessionClient：JSON-RPC 调用、动态 headers、错误码,tests/p2-capabilities.test.mjs,已声明用例
+P2-12 AgentSessionClient：SSE 事件流、回合结束与审批自动应答,tests/p2-capabilities.test.mjs,已声明用例
+P2-12 AgentSessionClient：回合冲突（TURN_RUNNING）自动降级为 steer,tests/p2-capabilities.test.mjs,已声明用例
+P2-13 JSON-RPC 结果 / 错误信封快照,tests/protocol-snapshot.test.mjs,已声明用例
+P2-13 RPC 错误码快照（冻结）,tests/protocol-snapshot.test.mjs,已声明用例
+P2-13 SSE 帧编码快照与分段解析往返,tests/protocol-snapshot.test.mjs,已声明用例
+P2-13 协议常量快照,tests/protocol-snapshot.test.mjs,已声明用例
+P2-13 宿主反向工具端口快照,tests/protocol-snapshot.test.mjs,已声明用例
+P2-13 请求信封校验：合法 / 非对象 / 版本错 / 缺 id / 缺 method,tests/protocol-snapshot.test.mjs,已声明用例
 PKCE 与 state：challenge = base64url(sha256(verifier))，state 允许带附加后缀,tests/mcp-oauth.test.mjs,已声明用例
+Result Evaluator 通过后追加的验收状态不应把最终答复冲成未完成并触发自动续跑,tests/brain-run-projection.test.mjs,已声明用例
 RunningHub video providers expose their own fixed parameter choices,tests/model-protocol-options.test.mjs,已声明用例
 Schema 校验：必填、integer、enum 三条规则各自能挡住,tests/mcp-elicitation-resources.test.mjs,已声明用例
 Suno falls back to lyrics entered directly in the music node,tests/suno-prompt-routing.test.mjs,已声明用例
 Suno receives connected upstream text as clean lyrics,tests/suno-prompt-routing.test.mjs,已声明用例
+UI 事件流：首次整份播种、之后只记变化、删除按 id 生效，重建与快照一致,tests/thread-event-log.test.mjs,已声明用例
+UI 无 id 或列表变短时退回整份覆盖，不做增量猜测,tests/thread-event-log.test.mjs,已声明用例
 Wan 3.0 Prime is wired through the RunningHub video path,tests/model-input-constraints.test.mjs,已声明用例
 Wan 3.0 Prime keeps the field names from its own doc,tests/model-protocol-options.test.mjs,已声明用例
 Wan 3.0 Prime reference limits follow its own doc,tests/model-input-constraints.test.mjs,已声明用例
+Windows 沙箱脚本保持纯 ASCII，避免 PowerShell 5.1 按 ANSI 误读吞行,tests/windows-sandbox-hardening.test.mjs,已声明用例
 a 200 that returns a web page is not a healthy connection,tests/model-adapters.test.mjs,已声明用例
 a 2xx response that is not JSON fails loudly instead of faking success,tests/model-input-constraints.test.mjs,已声明用例
 a gemini connection on a non-generateContent path fails before sending,tests/model-adapters.test.mjs,已声明用例
@@ -34,6 +80,9 @@ a refused credential keeps the gateway's own reason in the message,tests/model-a
 "a trailing system nudge rides as a user turn, not an assistant tail",tests/anthropic-adapter-tail.test.mjs,已声明用例
 accepts a safe plugin ZIP and reads files below its repository root,tests/package-import.test.mjs,已声明用例
 admin UI offers storage increases only for ordinary users and enterprise admins,tests/admin-storage-quota.test.mjs,已声明用例
+after 不吞掉核心执行抛出的异常,tests/tool-pipeline.test.mjs,已声明用例
+"agent router scores capability, modality, health and trust",tests/l1-orchestration.test.mjs,已声明用例
+agent-server-stdio 可启动并应答 ACP initialize,tests/p0-alignment.test.mjs,已声明用例
 "all image, video and audio material/result navigation uses the plugin menu",tests/media-plugin-menu.test.mjs,已声明用例
 all plugin nodes expose separate text and multi-media reference ports,tests/graph-schema-contract.test.mjs,已声明用例
 an assistant-only tail still gets a user turn,tests/anthropic-adapter-tail.test.mjs,已声明用例
@@ -51,20 +100,28 @@ apply_patch：同一段上下文命中多处时用 @@ 锚点收敛，收敛不�
 archive import falls back to source inspection when Manifest is absent,tests/package-import.test.mjs,已声明用例
 asset writes enforce the workspace owner's assigned storage,tests/admin-storage-quota.test.mjs,已声明用例
 audio models show the RunningHub music provider,tests/model-protocol-options.test.mjs,已声明用例
+authorization applies ABAC after RBAC and audits denials,tests/l0-kernel.test.mjs,已声明用例
 automatic canvas layout uses measured node sizes and non-overlapping gaps,tests/auto-layout.test.mjs,已声明用例
 block 下装包类即使 argv 没 URL 也要批准（防绕过）,tests/brain-network-policy.test.mjs,已声明用例
 blocks private endpoints and streams remote responses through byte limits,tests/security-hardening.test.mjs,已声明用例
 brain 快照：截断 / 补丁容错 / journal / fork 结构未被无意改动,tests/brain-snapshot.test.mjs,已声明用例
 "build requests read as artifact requests, questions do not",tests/brain-progress-gates.test.mjs,已声明用例
+builds a request body from the spec and asks only for known fields,tests/doc-api-import.test.mjs,已声明用例
+builds draft canvas nodes: 发布节点走内置结果，其余未绑定保持待绑定,tests/rebuild-canvas-template.test.mjs,已声明用例
 canvas and capability centre both expose the pin action,tests/dock-panel-tabs.test.mjs,已声明用例
 "canvas collaboration persists presence, comments, mentions and revision events",tests/collaboration-trust-worker.test.mjs,已声明用例
 canvas nodes do not expose the removed collapse and expand control,tests/node-default-size.test.mjs,已声明用例
 canvas nodes use the professional typography scale,tests/node-default-size.test.mjs,已声明用例
+canvas plan keeps routed capability id and routing evidence,tests/plan-routing.test.mjs,已声明用例
 canvas plugins keep independent inline and expanded runtime instances,tests/plugin-inline-canvas.test.mjs,已声明用例
 chat-style image responses expose nested image URLs to the canvas,tests/model-adapters.test.mjs,已声明用例
+clarification questions are normalized and capped,tests/wish-understanding.test.mjs,已声明用例
 cleanup runs from both file access and the background worker,tests/asset-trash-retention.test.mjs,已声明用例
 client_credentials：走 basic 认证，secret 不进请求体，token 可复用,tests/mcp-oauth-enterprise.test.mjs,已声明用例
 client_secret_post：secret 进表单，同时校验 client_id/client_secret 必须成对,tests/mcp-oauth-enterprise.test.mjs,已声明用例
+code page restores browser preview left and code right with collapse,tests/dock-panel-tabs.test.mjs,已声明用例
+code_mode close=true 关闭会话，下一次重新开,tests/brain-code-mode.test.mjs,已声明用例
+code_mode 同一会话复用，变量跨调用保留,tests/brain-code-mode.test.mjs,已声明用例
 compiles and executes workflows through the AI microkernel contract,tests/rendered-html.test.mjs,已声明用例
 completed generation results are persisted without browser autosave,tests/run-result-persistence.test.mjs,已声明用例
 connected input assets render as thumbnail-only tiles,tests/model-input-constraints.test.mjs,已声明用例
@@ -76,6 +133,7 @@ default node guidance clears on the first prompt interaction,tests/node-default-
 "defines material, plugin, Skill execution, and result node contracts",tests/workflow-marketplace-flow.test.mjs,已声明用例
 delete 递归删除，且拒绝删工作区根与越界路径,tests/edit-residual.test.mjs,已声明用例
 deploy 与 mcp 的能力面同源：宿主报清单才有工具，非 mcp__ 前缀一律丢掉,tests/brain-app-server.test.mjs,已声明用例
+"deterministic checks judge duration, resolution, aspect ratio, keyword and length",tests/wish-rework.test.mjs,已声明用例
 does not reacquire an asynchronous job before its next poll time,tests/async-job-scheduling.test.mjs,已声明用例
 duration slider stays fixed and cannot drag its canvas node,tests/duration-range-menu.test.mjs,已声明用例
 edit_file 工具声明：单处与两种入参形态都说清,tests/brain-patch-and-truncation.test.mjs,已声明用例
@@ -88,45 +146,68 @@ ensureEgressEnv：未启用返回空、启用后复用同一代理,tests/brain-e
 ensureToken：没有凭据返回 needs_auth；刷新失败也不抛到底,tests/mcp-oauth.test.mjs,已声明用例
 ensureToken：过期用 refresh_token 续期，端点不回新的 refresh_token 时沿用旧的,tests/mcp-oauth.test.mjs,已声明用例
 env 映射只认显式表，不靠猜变量名,tests/agent-config.test.mjs,已声明用例
+evaluator and worker wire deterministic checks and typed rework,tests/wish-rework.test.mjs,已声明用例
 every canvas node or asset deletion requires explicit confirmation,tests/canvas-delete-confirmation.test.mjs,已声明用例
 every entry declares files with role/size/urls and consistent total size,tests/local-ai-manifest.test.mjs,已声明用例
+every rebuild stage carries a fixed output contract,tests/rebuild-contracts.test.mjs,已声明用例
 execution and text result nodes use per-type adaptive sizes with internal scrolling,tests/node-default-size.test.mjs,已声明用例
 execution node options wrap without horizontal scrolling,tests/node-default-size.test.mjs,已声明用例
 execution nodes always render the full editor and action bar,tests/node-default-size.test.mjs,已声明用例
 "execution nodes can mention, upload and auto-connect canvas assets",tests/model-input-constraints.test.mjs,已声明用例
 execution nodes keep a platform reference port when a Skill supplies custom ports,tests/model-input-constraints.test.mjs,已声明用例
+experience prompt block labels pitfalls and returns empty for no items,tests/wish-experience.test.mjs,已声明用例
 expired assets remove only unreferenced local or OSS objects,tests/asset-trash-retention.test.mjs,已声明用例
 exposes canvases directly without a user-manageable workspace layer,tests/rendered-html.test.mjs,已声明用例
 external fetch failures are converted to a user-facing provider error,tests/model-adapters.test.mjs,已声明用例
 external model requests use manual redirect handling and reject redirects,tests/model-adapters.test.mjs,已声明用例
+extracts a standalone html prototype from the stage 2 report,tests/rebuild-artifacts.test.mjs,已声明用例
+extracts the real stage text from duplicated output_json fields,tests/rebuild-artifacts.test.mjs,已声明用例
+extracts the stage 7 installable skill package files,tests/rebuild-artifacts.test.mjs,已声明用例
+failed behavior test wins over a missing baseline,tests/rebuild-acceptance.test.mjs,已声明用例
 failed runs settle downstream placeholders instead of leaving them spinning,tests/result-slot-flow.test.mjs,已声明用例
 fails closed for production database TLS secrets and package signatures,tests/security-hardening.test.mjs,已声明用例
 feature flag：默认关，显式开才算开，env 可即时开/关,tests/agent-config.test.mjs,已声明用例
 filters user models by the selected Skill contract,tests/dynamic-capability-sync.test.mjs,已声明用例
 flag 接线：能力桥 POST 被关时返回 403 并给出怎么开回来,tests/plugin-fault-isolation.test.mjs,已声明用例
 flag 止损：能力桥默认开，但 env 能立刻关掉；未上线的新功能仍默认关,tests/plugin-fault-isolation.test.mjs,已声明用例
+format targets are extracted and format criteria are recognised,tests/wish-rework.test.mjs,已声明用例
+fs/watch 参数纪律与结果形状：缺 paths 直接报参数错误，空轮询返回空变化,tests/brain-ecosystem-rpc.test.mjs,已声明用例
+fs/watch 真比内容：新增 → 修改 → 删除三态都报得出来,tests/brain-ecosystem-rpc.test.mjs,已声明用例
+generated skill exposes a real database capability id,tests/plan-routing.test.mjs,已声明用例
+generic task words cannot create a routing or DCE match by themselves,tests/plan-routing.test.mjs,已声明用例
+guesses a usable connection name and model id,tests/doc-api-import.test.mjs,已声明用例
 hard blocked 在任何档位都不放行：不问不等于批准,tests/sandbox-policy.test.mjs,已声明用例
 health 只能说真话：404 不算就绪,tests/brain-service-setup.test.mjs,已声明用例
 html and css text move onto the runtime root,tests/plugin-runtime-shim.test.mjs,已声明用例
 huge models require explicit confirmation and high gate,tests/local-ai-manifest.test.mjs,已声明用例
+idea-only rebuild intent starts from requirement decomposition,tests/rebuild-pipeline.test.mjs,已声明用例
 iframe 接线：onLoad 清看门狗、onError 报错、插件可自报 runtime-error 并重启,tests/plugin-fault-isolation.test.mjs,已声明用例
 image models hide text-only and video-only protocols,tests/model-protocol-options.test.mjs,已声明用例
 image providers expose their own fixed parameter choices,tests/model-protocol-options.test.mjs,已声明用例
 imports Markdown Skills and synchronizes their rules into execution,tests/extension-lifecycle.test.mjs,已声明用例
 intent composer shares thumbnail attachments and canvas asset mentions,tests/model-input-constraints.test.mjs,已声明用例
+intent console renders a confirmable plan with routing evidence,tests/plan-routing.test.mjs,已声明用例
+intent plan generation routes agents and provisions missing capabilities,tests/plan-routing.test.mjs,已声明用例
+intent plan keeps wish interaction fields and clamps confidence,tests/wish-understanding.test.mjs,已声明用例
+intent planner short-circuits rebuild requests before model selection,tests/rebuild-pipeline.test.mjs,已声明用例
 internal plugin runtime follows the current LAN or server origin,tests/package-import.test.mjs,已声明用例
 isolated runtime never executes Node Python or CLI inside the web process,tests/collaboration-trust-worker.test.mjs,已声明用例
 isolates system administration from ordinary user settings,tests/rendered-html.test.mjs,已声明用例
 keeps asynchronous job schedules in the MySQL application timezone,tests/async-job-scheduling.test.mjs,已声明用例
 "keeps identity, canvases, and files on authenticated cloud services",tests/rendered-html.test.mjs,已声明用例
 keeps model connection cards in a stable order after status checks,tests/server-core-contract.test.mjs,已声明用例
+keeps reference images when the doc has an asset field,tests/doc-api-import.test.mjs,已声明用例
 keeps schema mutations in versioned migrations only,tests/server-core-contract.test.mjs,已声明用例
+kernel worker routes completion through state machine and evaluator,tests/l1-orchestration.test.mjs,已声明用例
+kernel worker 只在第⑤站且声明 coding-session 时改走编程会话,tests/rebuild-coding-artifacts.test.mjs,已声明用例
 legacy migration supports dry-run apply and golden SHA-256 verification,tests/collaboration-trust-worker.test.mjs,已声明用例
 legacy plugin text edges migrate from materials to the text input,tests/graph-schema-contract.test.mjs,已声明用例
 local asset refusals do not open the model circuit breaker,tests/model-input-constraints.test.mjs,已声明用例
+loopback HTTP model endpoints are allowed only with explicit local-first opt-in,tests/model-adapters.test.mjs,已声明用例
 manifest covers the seven model families across three modalities,tests/local-ai-manifest.test.mjs,已声明用例
 manifest-less ZIP Skill remains safely inspectable for automatic adaptation,tests/package-import.test.mjs,已声明用例
 manifest-less frontend ZIP is preserved for static sandbox adaptation,tests/package-import.test.mjs,已声明用例
+maps node ids to the seven rebuild stages,tests/rebuild-artifacts.test.mjs,已声明用例
 media clicks do not immediately capture the pointer or move nodes,tests/result-slot-flow.test.mjs,已声明用例
 media plugins only match their declared asset types,tests/media-plugin-menu.test.mjs,已声明用例
 mock diffusion engine serves the local-diffusion contract,tests/local-ai-diffusion.test.mjs,已声明用例
@@ -139,23 +220,34 @@ native Claude probe uses the Messages API format,tests/model-adapters.test.mjs,�
 native Gemini image probe uses generateContent image format,tests/model-adapters.test.mjs,已声明用例
 native Gemini output text is extracted from candidate parts,tests/model-adapters.test.mjs,已声明用例
 native Gemini probe posts generateContent with the query key,tests/model-adapters.test.mjs,已声明用例
+never marks acceptance passed when the visual baseline is missing,tests/rebuild-acceptance.test.mjs,已声明用例
 node dragging previews with compositor transforms and commits once,tests/result-slot-flow.test.mjs,已声明用例
 node runs include connected result slots and clear stale output,tests/result-slot-flow.test.mjs,已声明用例
+normalizeWishSpec：三样全空返回 null；只有验收标准也算有效愿望单,tests/wishful-plan.test.mjs,已声明用例
 normalizes the common upload formats through one shared registry,tests/file-format-pipeline.test.mjs,已声明用例
 offers an isolated local MySQL and file-storage development profile,tests/rendered-html.test.mjs,已声明用例
-one button collapses and restores the code pane,tests/dock-panel-tabs.test.mjs,已声明用例
 only system administrators can delete shared Workflow canvases,tests/workflow-marketplace-flow.test.mjs,已声明用例
 only system admins can increase eligible user storage,tests/admin-storage-quota.test.mjs,已声明用例
+open-source rebuild intent produces the fixed seven-stage pipeline,tests/rebuild-pipeline.test.mjs,已声明用例
 openPty：模块缺失返回 null，调用方按降级处理,tests/brain-pty.test.mjs,已声明用例
 openPty：真模块在时把 spawn 参数与读写/退出/关闭全部接对,tests/brain-pty.test.mjs,已声明用例
+outbox consumer dispatches domain events and is started at boot,tests/l0-kernel.test.mjs,已声明用例
 oversized local assets are refused before the request leaves the server,tests/model-input-constraints.test.mjs,已声明用例
 package trust center verifies signatures and can quarantine or revoke packages,tests/collaboration-trust-worker.test.mjs,已声明用例
 panel entry is only appended when it stays inside the plugin static directory,tests/dock-panel-tabs.test.mjs,已声明用例
+parses a RunningHub style doc into a request spec,tests/doc-api-import.test.mjs,已声明用例
+parses node test pass and fail counts,tests/rebuild-acceptance.test.mjs,已声明用例
+parses the stage 7 canvas template nodes and edges,tests/rebuild-canvas-template.test.mjs,已声明用例
 path 越出工作区：搭建通道当场拒，不退回挂工作区根,tests/brain-service-setup.test.mjs,已声明用例
 persists Intent plans and runtime events on the server,tests/server-core-contract.test.mjs,已声明用例
 persists and reports per-user storage quotas,tests/admin-storage-quota.test.mjs,已声明用例
 persists custom Skill and model schemas across registry and runtime,tests/dynamic-capability-sync.test.mjs,已声明用例
-pinned plugin tabs live in the hub header and run the panel in place,tests/dock-panel-tabs.test.mjs,已声明用例
+plan routing can reuse a DCE-selected capability after router misses,tests/plan-routing.test.mjs,已声明用例
+plan routing falls back to a personal skill when no existing capability fits,tests/plan-routing.test.mjs,已声明用例
+planner and worker wire experience memory,tests/wish-experience.test.mjs,已声明用例
+planner decides interaction and asks only for required clarifications,tests/wish-understanding.test.mjs,已声明用例
+"plugin capability grants live in settings, not in the runtime console",tests/dock-panel-tabs.test.mjs,已声明用例
+plugin list on the left switches the runtime on the right,tests/dock-panel-tabs.test.mjs,已声明用例
 "plugin manifest accepts image, video and audio applicability",tests/media-plugin-menu.test.mjs,已声明用例
 plugin runtime launch retries a temporary not-ready response,tests/package-import.test.mjs,已声明用例
 plugin runtime receives connected text and media references while preserving legacy asset context,tests/media-plugin-menu.test.mjs,已声明用例
@@ -166,10 +258,13 @@ probe failures preserve the provider HTTP status and message,tests/model-adapter
 protects browser mutations and emits application security headers,tests/security-hardening.test.mjs,已声明用例
 "publishes a privacy-safe, installable Workflow snapshot",tests/workflow-marketplace-flow.test.mjs,已声明用例
 rate limits login by private IP and account identifier buckets,tests/security-hardening.test.mjs,已声明用例
+rebuild intents ask for source instead of generic deliverable gaps,tests/rebuild-pipeline.test.mjs,已声明用例
+rebuild pipeline keeps the evidence gates before development,tests/rebuild-pipeline.test.mjs,已声明用例
 recommendedModelId picks by tier and modality,tests/local-ai-manifest.test.mjs,已声明用例
-recycle-bin assets expire after 72 hours,tests/asset-trash-retention.test.mjs,已声明用例
+recycle-bin assets expire after 30 days,tests/asset-trash-retention.test.mjs,已声明用例
 refreshRejected：机器类 grant 用重取代替 refresh（没有 refresh_token 也不会卡住）,tests/mcp-oauth-enterprise.test.mjs,已声明用例
 rejects ZIP path traversal before extraction,tests/package-import.test.mjs,已声明用例
+rejects docs without a curl example,tests/doc-api-import.test.mjs,已声明用例
 rejects secrets embedded in an imported package,tests/package-import.test.mjs,已声明用例
 remote model inputs never submit authenticated in-app asset URLs,tests/model-input-constraints.test.mjs,已声明用例
 renders API connection health as lights without squeezing card content,tests/server-core-contract.test.mjs,已声明用例
@@ -177,9 +272,15 @@ reports unavailable dependencies safely and backs off an unhealthy worker,tests/
 resources：列举跨服务器聚合，按 uri 读回正文,tests/mcp-elicitation-resources.test.mjs,已声明用例
 restarts a local dev server whose health route works but page rendering fails,tests/server-core-contract.test.mjs,已声明用例
 result dock tabs only come from enabled sandbox-ui plugins,tests/dock-panel-tabs.test.mjs,已声明用例
+result evaluator is independent from executor and has a gate contract,tests/l1-orchestration.test.mjs,已声明用例
 result slots reject empty upstream output and preserve usable output,tests/result-slot-flow.test.mjs,已声明用例
 root-absolute plugin URLs resolve under the runtime root,tests/plugin-runtime-shim.test.mjs,已声明用例
+round-trips the spec through ui_schema_json,tests/doc-api-import.test.mjs,已声明用例
+router requires a real signal when used by the task entry,tests/plan-routing.test.mjs,已声明用例
 routes model calls with retry fallback circuit breaking and async jobs,tests/server-core-contract.test.mjs,已声明用例
+runningHubImageSize falls back to square when the ratio is unusable,tests/runninghub-image-size.test.mjs,已声明用例
+runningHubImageSize keeps every offered ratio inside the API limits,tests/runninghub-image-size.test.mjs,已声明用例
+runningHubImageSize maps common ratios to explicit pixel sizes,tests/runninghub-image-size.test.mjs,已声明用例
 runninghub-muse-video-economy probe uses the RunningHub ai query endpoint,tests/model-adapters.test.mjs,已声明用例
 runninghub-suno-v5 probe uses the RunningHub ai query endpoint,tests/model-adapters.test.mjs,已声明用例
 runninghub-wan-3-prime probe uses the RunningHub ai query endpoint,tests/model-adapters.test.mjs,已声明用例
@@ -187,7 +288,6 @@ runs the selected model directly when Skill is set to none,tests/dynamic-capabil
 runtime root keeps the signed session prefix for both route shapes,tests/plugin-runtime-shim.test.mjs,已声明用例
 same immutable GitHub source may refresh an installer-generated manifest,tests/package-import.test.mjs,已声明用例
 same immutable archive may refresh an installer-generated manifest,tests/package-import.test.mjs,已声明用例
-sandbox preview is the left pane and code the right in one tab,tests/dock-panel-tabs.test.mjs,已声明用例
 scheduler heartbeats and redacted service readiness are observable,tests/collaboration-trust-worker.test.mjs,已声明用例
 schema 覆盖引擎全部预算档位，默认值与引擎实现一致,tests/agent-config.test.mjs,已声明用例
 "selected text results can be edited, copied, and downloaded",tests/result-slot-flow.test.mjs,已声明用例
@@ -204,31 +304,38 @@ ships phone recovery and the deliberately small membership model,tests/rendered-
 "ships without a credits, points, quota, or billing system",tests/rendered-html.test.mjs,已声明用例
 shows personal modality usage and OSS storage percentage,tests/extension-lifecycle.test.mjs,已声明用例
 spatial indexes keep a 1000-node viewport bounded,tests/intent-and-canvas-scale.test.mjs,已声明用例
+splits stage 5 code files by markdown headings,tests/rebuild-artifacts.test.mjs,已声明用例
+stage 7 requires three artifacts and stage 2 requires one HTML fence,tests/rebuild-contracts.test.mjs,已声明用例
 stale canvas plugin resolves to the current installation by name,tests/package-import.test.mjs,已声明用例
 starts and probes the local isolated plugin worker,tests/extension-lifecycle.test.mjs,已声明用例
+stdio 帧解析器兼容 NDJSON 与 Content-Length,tests/p0-alignment.test.mjs,已声明用例
 stores provider credentials as encrypted server-side references,tests/server-core-contract.test.mjs,已声明用例
 streamable HTTP 连接：握手拿工具，调用带 Bearer token，401 时换新 token 重试一次,tests/mcp-oauth.test.mjs,已声明用例
 streams file uploads outside the framework multipart action parser,tests/file-format-pipeline.test.mjs,已声明用例
 successful text image video and audio results omit the completed badge,tests/result-slot-flow.test.mjs,已声明用例
 task descriptions open a large draft editor on double click,tests/model-input-constraints.test.mjs,已声明用例
+task state machine blocks illegal transitions and records state changes,tests/l1-orchestration.test.mjs,已声明用例
+team card is wired from DCE design through SSE/history to the console,tests/team-design.test.mjs,已声明用例
 text models do not expose model parameter options,tests/model-protocol-options.test.mjs,已声明用例
 text models only show text-compatible protocols,tests/model-protocol-options.test.mjs,已声明用例
 text results and media failure messages use a white card surface,tests/result-slot-flow.test.mjs,已声明用例
+the OS shell exposes the top-level workspaces,tests/canvas-collapse.test.mjs,已声明用例
 the bundled sample plugin is browser-ready and one click installable,tests/dock-panel-tabs.test.mjs,已声明用例
+the canvas keeps its left toolbar and drops the duplicate bottom bar,tests/canvas-collapse.test.mjs,已声明用例
 the conversation no longer offers a full-window collapse mode,tests/canvas-collapse.test.mjs,已声明用例
-the float bar centres on the window without a dock compensation,tests/canvas-collapse.test.mjs,已声明用例
-the float bar still shows inside the four screens it opens,tests/canvas-collapse.test.mjs,已声明用例
-the float bar switches between the canvas and the result panel,tests/canvas-collapse.test.mjs,已声明用例
-the four nav entries moved from the rail into the float bar,tests/canvas-collapse.test.mjs,已声明用例
-the header keeps only the collapse button and drag still owns the width,tests/canvas-collapse.test.mjs,已声明用例
 the injected shim reroutes the plugin network entry points,tests/plugin-runtime-shim.test.mjs,已声明用例
-the plugins hub is its own surface and pins panels into the result dock,tests/dock-panel-tabs.test.mjs,已声明用例
-the plugins hub opens from the float bar and takes the screen from the dock,tests/dock-panel-tabs.test.mjs,已声明用例
+the plugins hub is a canvas screen whose state is owned by the shell,tests/dock-panel-tabs.test.mjs,已声明用例
+the plugins hub is its own surface and runs panels in place,tests/dock-panel-tabs.test.mjs,已声明用例
 the recycle-bin UI explains retention and shows a countdown,tests/asset-trash-retention.test.mjs,已声明用例
+the sidebar and top bar live outside the fixed main pane,tests/canvas-collapse.test.mjs,已声明用例
 the task checklist is kept on the agent so the gate can see unfinished steps,tests/brain-progress-gates.test.mjs,已声明用例
+the top bar exposes four area tabs and search lives in the capability hub,tests/canvas-collapse.test.mjs,已声明用例
 tierAllows orders lite < balanced < high,tests/local-ai-manifest.test.mjs,已声明用例
 token_exchange：RFC 8693 参数齐全；缺 subject token 时明确 saying 缺什么,tests/mcp-oauth-enterprise.test.mjs,已声明用例
+tokenizer and overlap score match similar wishes,tests/wish-experience.test.mjs,已声明用例
 tool results still ride on the user turn when a nudge follows,tests/anthropic-adapter-tail.test.mjs,已声明用例
+treats text models as document-capable for canvas and registry,tests/dynamic-capability-sync.test.mjs,已声明用例
+unified supervisor reserves quota and app/factory register real pids,tests/l0-kernel.test.mjs,已声明用例
 unless-trusted 把本该 safe 的命令也升级为请示，显式信任后才放行,tests/sandbox-policy.test.mjs,已声明用例
 uses Skill snapshot ports instead of hardcoded modality ports,tests/dynamic-capability-sync.test.mjs,已声明用例
 uses an unbounded world-coordinate canvas with pointer-centered zoom,tests/rendered-html.test.mjs,已声明用例
@@ -241,24 +348,38 @@ version integrity protection remains active for different or manual sources,test
 versions packages and removes them through lifecycle state,tests/server-core-contract.test.mjs,已声明用例
 video models do not expose placeholder parameter choices,tests/model-protocol-options.test.mjs,已声明用例
 video models show the supported RunningHub providers,tests/model-protocol-options.test.mjs,已声明用例
+visual diff blocks above 3% and passes within it,tests/rebuild-acceptance.test.mjs,已声明用例
 一次多 hunk：全部命中才改，有一处对不上整批不动,tests/brain-patch-and-truncation.test.mjs,已声明用例
 一轮真跑完：事件带 seq 单调递增，宿主拿得到正文与结束回执,tests/brain-app-server.test.mjs,已声明用例
+上移/下移只交换相邻位置，其余顺序不变,tests/turn-queue.test.mjs,已声明用例
+不在 acceptedModes 里的保存方式返回 needs_input,tests/rebuild-result-routing.test.mjs,已声明用例
 不支持的语言不执行；空脚本直接退回,tests/brain-run-code.test.mjs,已声明用例
 两端算法一致：桌面版打分与后台版对同一批路径给同样结果,tests/brain-file-index.test.mjs,已声明用例
+中止信号在 before / execute 后短路返回占位结果,tests/tool-pipeline.test.mjs,已声明用例
 中止：turn/interrupt 掐断在途模型调用，线程回到空闲还能再跑,tests/brain-app-server.test.mjs,已声明用例
 主循环软收尾：最后一步有提醒，步数到顶补一次只写总结的回合,tests/edit-residual.test.mjs,已声明用例
 主机白名单：hooks.toml 里 network_allow 命中的放行，未命中的仍要走批准,tests/sandbox-policy.test.mjs,已声明用例
+主观模糊需求主动追问 + 真实用户语料校准,tests/capability-closure-round2.test.mjs,已声明用例
+事件修复：清除损坏行并原子重写，完整事件与 seq 原样保留,tests/thread-event-log.test.mjs,已声明用例
 事件名归一：大小写、驼峰、横线写法都认，乱写返回 null,tests/brain-hooks-events.test.mjs,已声明用例
 事件流 append-only：seq 单调、跨批次接续、读回顺序一致,tests/thread-event-log.test.mjs,已声明用例
 云元数据地址：批准也不放行,tests/brain-network-policy.test.mjs,已声明用例
+产物暂存节点走内置 staging：不占模型、不进入待绑定,tests/rebuild-canvas-template.test.mjs,已声明用例
+仍在生成时，流式气泡不能提前当作最终答复,tests/brain-run-projection.test.mjs,已声明用例
 会话清单：无会话时给下一步动作，有会话时带退出码与剩余 TTL,tests/subagent-sessions.test.mjs,已声明用例
 会话续写也过硬禁区：把禁区命令敲进已开 shell 不算绕过,tests/sandbox-policy.test.mjs,已声明用例
 信封纪律：坏请求用协议错误码回，绝不抛出去,tests/brain-app-server.test.mjs,已声明用例
+偏好冲突裁决：本次明确要求覆盖历史偏好，提示词写入优先级与衰减说明,tests/capability-closure-round2.test.mjs,已声明用例
+偏好跨会话衰减：30 天半衰、90 天标记 stale 且保留最低权重,tests/capability-closure-round2.test.mjs,已声明用例
+兜底计划带交付物、不带凭空验收项,tests/wishful-plan.test.mjs,已声明用例
 共享策略自带用例全绿（风险分级 + 网络分级）,tests/brain-network-policy.test.mjs,已声明用例
 内核工具面：资源口在才注册两件套，并走内置分发（不进 mcp__ 命名空间）,tests/mcp-elicitation-resources.test.mjs,已声明用例
+写入已选择风格时保留原三套方案，重复选择不叠加,tests/rebuild-style-selection.test.mjs,已声明用例
 写完 uploads/todo.html 再起静态服务：预览地址打开就是那个文件,tests/brain-service-setup.test.mjs,已声明用例
+写完子目录文件后，run_command 没传 cwd 也自动落在仓库根,tests/brain-coding-session-runtime.test.mjs,已声明用例
 写权限：宿主没开 write 时 canWrite=true 直接拒绝，不偷偷降级成写,tests/brain-subagent-parallel.test.mjs,已声明用例
 写盘是原子的：成功后不留 .tmp 残片，内容完整,tests/edit-residual.test.mjs,已声明用例
+冲突选择：识别「保留原方案」与「本次不继承历史偏好」,tests/wish-replay-eval.test.mjs,已声明用例
 凭据落盘：写读清一致，刷新提前量 30 秒,tests/mcp-oauth.test.mjs,已声明用例
 出站代理优先用钥匙串：无环境变量也能注入凭据头，审计不含 token,tests/brain-credential-vault.test.mjs,已声明用例
 分叉：服务端生成分支 id，还给宿主快照，主干不受影响,tests/brain-app-server.test.mjs,已声明用例
@@ -269,29 +390,66 @@ video models show the supported RunningHub providers,tests/model-protocol-option
 分支带上历史与断点账：接着这条线换个走法，不用重新摸底,tests/brain-conversation-fork.test.mjs,已声明用例
 分词：英文按词，中文按二元组，去重,tests/brain-skill-selection.test.mjs,已声明用例
 列表：只扫文件尾也能拿到最后 seq 与更新时间，按新到旧排序,tests/brain-thread-store.test.mjs,已声明用例
+创建工厂与开发者中心的界面标题不再暴露 P6 / P7 里程碑代号,tests/factory-no-milestone-codes.test.mjs,已声明用例
+判定解析：支持代码块 JSON，缺失样本与非法分数按未通过处理,tests/media-visual-audit.test.mjs,已声明用例
 刷新与 watch：新增文件能被检索到；watch 能标脏（不支持递归 watch 时退回刷新）,tests/brain-file-index.test.mjs,已声明用例
+前置拦截后不执行核心逻辑也不跑后置处理,tests/tool-pipeline.test.mjs,已声明用例
+功能试跑：语义验收通过/不可用/执行异常都如实回报,tests/capability-trial.test.mjs,已声明用例
+功能试跑：重试耗尽仍未通过 → 0 分且列出失败项，不得放行,tests/capability-trial.test.mjs,已声明用例
+功能试跑：首轮失败带原因重试，第二轮修正通过,tests/capability-trial.test.mjs,已声明用例
+功能试跑：首轮通过得 100 分，确定性验收直接生效,tests/capability-trial.test.mjs,已声明用例
 匹配：事件 + 工具 + 正则三重门，正则写坏不命中也不炸,tests/brain-hooks-events.test.mjs,已声明用例
+协作持久化：collab_board 写操作落盘，新实例可从 collabStore 恢复协作图,tests/agent-collaboration.test.mjs,已声明用例
+协作板：定向交接/留言/升级、收件箱未读与已读回执、旧存档兼容,tests/agent-collaboration.test.mjs,已声明用例
 协作板：派任务/回结果/视图有界，节点状态可查,tests/brain-agent-org.test.mjs,已声明用例
+协议 schema 与生成 TypeScript 类型保持同步，方法清单完整,tests/p0-acceptance-extra.test.mjs,已声明用例
+协议与宿主接线：合同随 turn/start 下发，自动续跑继续携带,tests/work-task-evaluator.test.mjs,已声明用例
+单根回环：标题 # / ## 与列表层级完整保留,tests/mindmap-elixir.test.mjs,已声明用例
+单轮自我改口：同一句先旧后新时最后一次明确说出的值生效并记录旧→新,tests/wish-understanding-closure.test.mjs,已声明用例
 压缩用 messages_replace 覆盖：重建后是压缩后的列表，旧消息不再残留,tests/thread-event-log.test.mjs,已声明用例
 "压缩触发线改成百分比：默认 80%，配置可调且被夹在 [40,100]",tests/state-store.test.mjs,已声明用例
+原型基线跨 Chrome/Electron 渲染路径时只记录不判定,tests/rebuild-acceptance.test.mjs,已声明用例
 参数校验：名字非法/空值/超长都拒绝；缺省取回 null,tests/brain-credential-vault.test.mjs,已声明用例
 反向工具走线：event/tool-request 交端口与方法，tool/decide 的返回值就是模型看到的工具结果,tests/brain-app-server.test.mjs,已声明用例
 反向通道全表打通：八个口逐个调，宿主回执原样回到内核手里,tests/brain-host-bridge.test.mjs,已声明用例
+发生过消息压缩后拒绝回滚：边界下标已不可信,tests/turn-revert.test.mjs,已声明用例
 只填 url 也能授权：自动发现授权服务器 + 动态注册客户端 + 回调换 token,tests/mcp-oauth.test.mjs,已声明用例
 只读 carve-out：.git 目录不能被写、删、移动，但能读,tests/edit-residual.test.mjs,已声明用例
 只读子 Agent 不许写：write_file 被挡，不会落盘,tests/brain-subagent-parallel.test.mjs,已声明用例
+只重跑当前节点：不连带第⑤站及后续,tests/kernel-retry.test.mjs,已声明用例
+可写并行：写入范围互不重叠时，两个子 Agent 同时改各自目录,tests/brain-subagent-parallel.test.mjs,已声明用例
+可写范围越界：子 Agent 只能写自己那段，越界不落盘,tests/brain-subagent-parallel.test.mjs,已声明用例
 可写：宿主开权限后子 Agent 能写，且改动登记回主线程结果,tests/brain-subagent-parallel.test.mjs,已声明用例
+合同缺章节会被判失败，且第③站要求 1/2/3 三套文字风格,tests/rebuild-contracts.test.mjs,已声明用例
+合并页有统一的分块分隔样式,tests/settings-merged-pages.test.mjs,已声明用例
 同一份输入在三端解析结果一致（配置治理的核心承诺）,tests/agent-config.test.mjs,已声明用例
+同回合内保持到达顺序,tests/chat-message-order.test.mjs,已声明用例
 同步服务器：声明 elicitation 支持、列出资源；模板失败不影响主列表,tests/mcp-elicitation-resources.test.mjs,已声明用例
 命令模板：{command} {prompt} {tool} {path} 都替换，未声明的占位符原样留着（看出写错）,tests/brain-hooks-events.test.mjs,已声明用例
 回合占用：同一条线程第二轮要撞车，宿主才知道该插话,tests/brain-app-server.test.mjs,已声明用例
+回合已收口但最终气泡仍带 streaming 时，仍算最终答复,tests/brain-run-projection.test.mjs,已声明用例
+回放评测能发现回归：错误期望会失败,tests/wish-replay-eval.test.mjs,已声明用例
+回滚到第 1 轮之前：清空业务消息，保留无 turnId 的欢迎语,tests/turn-revert.test.mjs,已声明用例
+回滚到第 2 轮之前：消息截到第 2 轮起点，UI 按 turnId 过滤,tests/turn-revert.test.mjs,已声明用例
 回环目标始终放行：小逻自查自己的预览服务不能被策略挡死,tests/brain-network-policy.test.mjs,已声明用例
+回环：parse → serialize → parse 树形稳定，标题级数不丢,tests/mindmap.test.mjs,已声明用例
+回答操作行只保留复制与追问，不再提供新建对话,tests/canvas-collapse.test.mjs,已声明用例
+团队协作看板与工具/持久化接线,tests/agent-collaboration.test.mjs,已声明用例
+团队设计规范化：去重、裁剪超长、默认 kind,tests/team-design.test.mjs,已声明用例
+团队设计门禁：少于 2 个角色不算有效设计,tests/team-design.test.mjs,已声明用例
+团队设计：名称缺省回退、kind 非 skill 一律按 agent,tests/team-design.test.mjs,已声明用例
+图片抽样：过滤非图片与空 URL，去重并按等距取样本,tests/media-visual-audit.test.mjs,已声明用例
 在分支里写历史不碰主干存档：数组是复制不是引用,tests/brain-conversation-fork.test.mjs,已声明用例
 坏行：检索跳过、裁剪归档，不把整个线程判坏,tests/brain-thread-store.test.mjs,已声明用例
 域名裁决：通配、后缀、黑名单优先、空白名单等于全拒,tests/brain-egress-proxy.test.mjs,已声明用例
+声明即送：登记视频上限 ≥1 时 OpenAI Chat 按 video_url 提交视频,tests/model-input-constraints.test.mjs,已声明用例
 外部主机在紧张策略下要走批准,tests/brain-network-policy.test.mjs,已声明用例
 多处命中判不唯一，整批不落盘,tests/brain-patch-and-truncation.test.mjs,已声明用例
+多根森林：补一个总览根，回写仍保留每个原主题树,tests/mindmap-elixir.test.mjs,已声明用例
+多轮澄清状态：解析历史 metadata、带出已确认槽位与轮数，并收敛连续追问,tests/wish-understanding-closure.test.mjs,已声明用例
+大脑接线：discover_capabilities 随端口注册，调用后把检索结果回灌模型,tests/capability-discovery.test.mjs,已声明用例
 子 Agent 只读：子线程的 fs 写入口直接抛错，且不带命令/子 Agent 口,tests/subagent-sessions.test.mjs,已声明用例
+子步骤能力优先于整包能力：每个 skill.* 节点绑定自己的 step 能力,tests/rebuild-canvas-template.test.mjs,已声明用例
 存取删：值不落明文、列表只回名字、删后取不到,tests/brain-credential-vault.test.mjs,已声明用例
 完整授权一次：授权地址带 PKCE+state，回调换 token 落盘，state 不符则拒,tests/mcp-oauth.test.mjs,已声明用例
 审批档位从环境切：never 下需请示的命令直接拒，不被静默执行,tests/sandbox-policy.test.mjs,已声明用例
@@ -299,25 +457,58 @@ video models show the supported RunningHub providers,tests/model-protocol-option
 审批走线：event/approval → approval/decide，批准与拒绝都回到模型的上下文里,tests/brain-app-server.test.mjs,已声明用例
 客户端纪律：没接 onHostTool 的宿主一个口也不声明，接了才自动回执,tests/brain-app-server.test.mjs,已声明用例
 宿主侧客户端：AgentClient 用同一份协议跑通整轮（含审批回调）,tests/brain-app-server.test.mjs,已声明用例
+宿主已绑定且给出目标引用时可返回 ready,tests/rebuild-result-routing.test.mjs,已声明用例
+宿主接线：输入条有上移/下移按钮，面板把队列持久化到会话自己的 key,tests/turn-queue.test.mjs,已声明用例
+宿主未绑定结果去向时：允许暂存、禁止提交文件,tests/rebuild-result-routing.test.mjs,已声明用例
 宿主答「跑不了」：把宿主给的理由原样回流，内核不替它编一句,tests/brain-app-server.test.mjs,已声明用例
 宿主答不了的要当场抛出去：没接的口不猜、不兜圈,tests/brain-host-bridge.test.mjs,已声明用例
+对话器固定挂载，可收起为气泡并再次展开,tests/canvas-collapse.test.mjs,已声明用例
+导入模板时为节点预填默认模型，避免运行前逐节点选模型,tests/rebuild-canvas-template.test.mjs,已声明用例
 尾读：readTailEvents 只回最后 N 条且顺序正确,tests/brain-thread-store.test.mjs,已声明用例
 崩溃恢复：末行写了一半也能读出前面的事件，并标记 recovered,tests/thread-event-log.test.mjs,已声明用例
+工作区外写入被低完整性拦截,tests/windows-sandbox-hardening.test.mjs,已声明用例
+工作区外文件拒绝暂存,tests/rebuild-artifact-staging.test.mjs,已声明用例
 工作区落点可覆盖：代码仓目录打不了 Low 标签，必须能指到用户自有目录,tests/sandbox-policy.test.mjs,已声明用例
+工具恢复 meta：同一批欠账只补写一次，状态投影直接带 pendingTools,tests/p1-tool-recovery-batch.test.mjs,已声明用例
+工具恢复分类：未开始可重试；只读结果未知可重试；写/执行结果未知必须确认,tests/p1-tool-recovery-batch.test.mjs,已声明用例
 工具注册与接线：有索引才注册 fuzzy_find_files；四处接线齐全,tests/brain-file-index.test.mjs,已声明用例
 工具注册：同时有写入口与执行口才注册 run_code,tests/brain-run-code.test.mjs,已声明用例
+工具注册：带 render 口才出现 render_screenshot schema,tests/brain-render-screenshot.test.mjs,已声明用例
 工具目录覆盖全部注册 schema，且新工具都在里面,tests/tool-surface.test.mjs,已声明用例
+工具管线七阶段顺序固定且可观测,tests/p0-alignment.test.mjs,已声明用例
+工具管线审批拒绝短路、超时与结构化错误,tests/p0-alignment.test.mjs,已声明用例
 工具面严格跟着端口注册：没接的口就不出现在 schema 里,tests/brain-agent-protocol.test.mjs,已声明用例
 工具面：write_stdin 只在宿主真有会话口时注册,tests/brain-stdin-session.test.mjs,已声明用例
+工厂运行名称在界面上过滤 L5 / P6 等内部阶段代号,tests/factory-no-milestone-codes.test.mjs,已声明用例
+已安装 Skill 包能力可以把 skill.* 节点绑定，非 skill.* 仍保持 unbound,tests/rebuild-canvas-template.test.mjs,已声明用例
+已完成：不再续跑,tests/continuation.test.mjs,已声明用例
+布局：折叠只藏子树，角标仍报全部子数,tests/mindmap.test.mjs,已声明用例
+布局：根在左、子在右一列，父垂直居中于可见子块，边连接母右缘与子左缘,tests/mindmap.test.mjs,已声明用例
+并发追加串行化：同一会话多路请求不会分配重复 seq,tests/thread-event-log.test.mjs,已声明用例
 并行：tasks 一次派两个只读任务，两个子 Agent 真的同时在跑,tests/brain-subagent-parallel.test.mjs,已声明用例
+开场缺 turnId 的欢迎语归到第一回合，不会被甩到末尾,tests/chat-message-order.test.mjs,已声明用例
+引擎接线：有视觉能力则附图，无视觉能力不附图但如实说明,tests/brain-render-screenshot.test.mjs,已声明用例
 引用缺失：servers 同步直接报「缺少凭据」，不拿空值去连,tests/brain-mcp-secrets-vault.test.mjs,已声明用例
+归档裁剪保住 UI 投影：旧卡片不会因为 ui_replace 被搬走而消失,tests/brain-thread-store.test.mjs,已声明用例
 归档裁剪：保留最近 2 条，其余进 .archive，seq 不重编、后续追加仍单调,tests/brain-thread-store.test.mjs,已声明用例
 快照 diff：纯追加只写增量，压缩/改写写整份替换，元数据单独记,tests/thread-event-log.test.mjs,已声明用例
 快照事实抽取：按 tool 轮与 assistant.toolCalls 记工具账本，不吃正文长度溢出,tests/state-store.test.mjs,已声明用例
+愿望理解槽位：模型标注来源被保留，兜底项标记为默认值,tests/wish-understanding-eval.test.mjs,已声明用例
+愿望理解评测集：80 条样例的缺口召回与误追问指标达标,tests/wish-understanding-eval.test.mjs,已声明用例
+愿望理解评测集：显式槽位抽取率与来源标注正确,tests/wish-understanding-eval.test.mjs,已声明用例
 截断保尾：2000 行以上输出仍能看到最后的报错行,tests/tool-surface.test.mjs,已声明用例
 截断预算按工具类型给：命令/交付类的尾部留得住,tests/brain-patch-and-truncation.test.mjs,已声明用例
+手动中断 / 被叫停：不续跑,tests/continuation.test.mjs,已声明用例
+手势与快捷键合并成一页，不再各自一个侧栏分类,tests/settings-merged-pages.test.mjs,已声明用例
 打分分档：全等 > 前缀 > 子串 > 路径子串 > 子序列，空串为 0,tests/brain-file-index.test.mjs,已声明用例
+执行中排队条提供立即插话、移除与直接编辑,tests/composer-queue.test.mjs,已声明用例
+执行器两处 chat 调用点都按登记约束放行视频,tests/model-input-constraints.test.mjs,已声明用例
 执行桥：fs 越界被拒（工作区围栏），不是「文件不存在」,tests/plugin-capability.test.mjs,已声明用例
+执行详情不再作为右侧独立页签，只保留任务页状态摘要,tests/canvas-collapse.test.mjs,已声明用例
+技能不返回 storage（没有构建产物）,tests/plugin-storage.test.mjs,已声明用例
+技能与插件目录：技能按宿主上报的能力清单还原，插件没有就空表,tests/brain-ecosystem-rpc.test.mjs,已声明用例
+抽检提示词：包含验收标准、任务目标与逐图 JSON 输出格式,tests/media-visual-audit.test.mjs,已声明用例
+损坏修复与幂等恢复：状态投影、恢复 meta 只补一次、草稿去重、幂等键识别,tests/p0-alignment.test.mjs,已声明用例
 换名贴密文 / 篡改数据都会解密失败（AAD 绑定 + GCM 校验）,tests/brain-credential-vault.test.mjs,已声明用例
 换宿主就收回能力面：回合跑一半不抽正在等的口，收尾后才落地,tests/brain-app-server.test.mjs,已声明用例
 授权后：三类服务端能力放行，客户端能力仍拒并说明由谁做,tests/plugin-capability.test.mjs,已声明用例
@@ -327,13 +518,18 @@ video models show the supported RunningHub providers,tests/model-protocol-option
 接线事实：iframe 真调能力桥、插件台能开关授权、拒绝时带 hint,tests/plugin-capability.test.mjs,已声明用例
 接线事实：审批记忆与风险摘要只有一份，面板和宿主桥共用,tests/brain-host-bridge.test.mjs,已声明用例
 接线事实：宿主按句柄交回的 seq 重定水位，事件流不会在新那世聋掉,tests/brain-app-server.test.mjs,已声明用例
+接线事实：导图与原型作为内置应用在插件台运行，seed 里躺着两条官方技能,tests/mindmap.test.mjs,已声明用例
 接线事实：检索、抓取、服务门各只有一份，路由与端口都从那里取,tests/brain-app-server.test.mjs,已声明用例
 接线事实：程序库读写只有一份，路由与端口都从 lib/brain-programs 取,tests/brain-app-server.test.mjs,已声明用例
 接线事实：策略从工作区 hooks.toml 读，mtime 缓存，批准撤除注入,tests/brain-network-policy.test.mjs,已声明用例
 接线事实：记忆读写只有一份，路由与端口都从 lib/brain-memory 取,tests/brain-app-server.test.mjs,已声明用例
 接线事实：路由把三道门交给闸门模块，自己不再判一遍,tests/brain-stdin-session.test.mjs,已声明用例
 接线事实：闸门读数一路走到 thread 声明里，能力面才敢说真话,tests/brain-host-bridge.test.mjs,已声明用例
+接线事实：附件物化只认服务端 fs 口，头措辞跟着真实落盘结果,tests/brain-host-bridge.test.mjs,已声明用例
 接线事实：面板的权限档位一路交到内核的 thread 参数里,tests/brain-host-bridge.test.mjs,已声明用例
+接线检查：愿望单验收、普通工作任务门禁与服务端端口、API 均接入媒体抽检,tests/media-visual-audit.test.mjs,已声明用例
+接线检查：路由/规划器/确认卡接入多轮状态、改口与置信度校准,tests/wish-understanding-closure.test.mjs,已声明用例
+接线：Factory 测试阶段接入功能试跑门禁，API 路由鉴权/模型调用完整,tests/capability-trial.test.mjs,已声明用例
 接线：brain-sandbox 走 brainVaultDir 解析、vault 路由存在、代理签名支持异步解析,tests/brain-credential-vault.test.mjs,已声明用例
 接线：chat-agent 开 span、agent-host 包 llm.call,tests/brain-trace.test.mjs,已声明用例
 接线：chat-agent 用 AgentBoard、schema 有 role 字段,tests/brain-agent-org.test.mjs,已声明用例
@@ -345,37 +541,94 @@ video models show the supported RunningHub providers,tests/model-protocol-option
 接线：四个新事件都在 chat-agent 里落地，旧私有解析器已删除,tests/brain-hooks-events.test.mjs,已声明用例
 接线：存档 PUT 会记账，且记账失败不拖垮存档；状态接口只回派生状态,tests/state-store.test.mjs,已声明用例
 接线：宿主工厂用配置层覆盖默认档位；配置接口给出 values+sources,tests/agent-config.test.mjs,已声明用例
+接线：所有任务视图都给大脑面板传同一个任务 id,tests/chat-store-adopt.test.mjs,已声明用例
 接线：状态接口不吐正文，文件变更接口要 conversationId,tests/state-store.test.mjs,已声明用例
 接线：面板过滤生成端点、用统一视觉判定；网关错误文案不再甩「智能创作」,tests/brain-vision-routing.test.mjs,已声明用例
 提示文案：带命中原因和描述，便于模型判断要不要加载,tests/brain-skill-selection.test.mjs,已声明用例
 提示词与回包解析：目标/命令都要在提示里，坏回包按 review,tests/brain-guardian.test.mjs,已声明用例
 提示词：教了什么时候该开会话、什么时候不该,tests/brain-stdin-session.test.mjs,已声明用例
+插件 iframe 权限与 postMessage 来源边界收紧,tests/windows-sandbox-hardening.test.mjs,已声明用例
+插件序列化带出源码 / 运行程序 / 安装包三处落点,tests/plugin-storage.test.mjs,已声明用例
 插话与应答：steer 进下一轮上下文，answer 只在有挂起反问时生效,tests/brain-app-server.test.mjs,已声明用例
 搭建记录落在 .services 下：service_status 的 setups 面读得到,tests/brain-service-setup.test.mjs,已声明用例
+支持从 JSON 文件加载录制对话回放（结构校验）,tests/wish-replay-eval.test.mjs,已声明用例
+收尾前自动验收：失败回注继续修，最多两次；命令不可用不误判,tests/brain-coding-session.test.mjs,已声明用例
 故障文案分清三类：超时 / 崩溃 / 普通加载失败，都带用户能动的下一步,tests/plugin-fault-isolation.test.mjs,已声明用例
 文件变更账：从工具参数派生，写/移动/删除都记账，重复 PUT 不重复记,tests/state-store.test.mjs,已声明用例
 文件档位跟着宿主报的那份走：auto 档读得到工作区外的文件,tests/brain-app-server.test.mjs,已声明用例
 断线补发：新订阅者能拿到缓冲区里的事件，SSE 帧编解码无损往返,tests/brain-app-server.test.mjs,已声明用例
 新工作区播种：空目录首次读策略就写 hooks.toml（loopback + 白名单）,tests/sandbox-policy.test.mjs,已声明用例
+新节点：没有 metadata 的节点按列表项回写，不抢占标题层级,tests/mindmap-elixir.test.mjs,已声明用例
+无模型/调用失败：语义校准明确不可用，不伪装通过,tests/evaluator-calibration.test.mjs,已声明用例
+旧存档回合号全是 1 时按用户提问重新编号,tests/chat-message-order.test.mjs,已声明用例
 明文 HTTP 转发：按目标注入凭据头，token 不进审计，未配凭据不注入,tests/brain-egress-proxy.test.mjs,已声明用例
+普通任务合同映射为愿望单验收项：关键词/长度走确定性检查,tests/work-task-evaluator.test.mjs,已声明用例
+普通任务语义验收：未通过项带原因回传，调用失败按部分验证不阻断,tests/work-task-evaluator.test.mjs,已声明用例
+普通工作任务：提示词块包含目标合同与自检要求,tests/work-goal-contract.test.mjs,已声明用例
+普通工作任务：无量化条件时也有可核对验收,tests/work-goal-contract.test.mjs,已声明用例
+普通工作任务：生成轻量目标合同（交付物/约束/验收/量化）,tests/work-goal-contract.test.mjs,已声明用例
+普通工作任务：识别可执行任务并过滤闲聊,tests/work-goal-contract.test.mjs,已声明用例
+智能协作：协作板实时订阅推送（同进程 pubsub + SSE 路由）,tests/capability-closure-round2.test.mjs,已声明用例
+智能协作：子 Agent 支持 2 层嵌套，超过 maxDepth 拒绝继续下派,tests/capability-closure-round2.test.mjs,已声明用例
+智能协作：并行团队内置最终汇总/冲突裁决节点 + 服务端深度 2,tests/capability-closure-round2.test.mjs,已声明用例
+智能协作：角色辩论 + 投票计票 + 主持人冲突裁决,tests/capability-closure-round2.test.mjs,已声明用例
+暂存真实文件：落到 staging、记录大小与 SHA-256,tests/rebuild-artifact-staging.test.mjs,已声明用例
+最终答复之后的 add_memory 旁路状态不会把完成态翻回未完成,tests/brain-run-projection.test.mjs,已声明用例
 服务启动与一次性命令共用同一份判定：blocked 批准后照样拒,tests/brain-app-server.test.mjs,已声明用例
+服务端不可用时，旧画布线程的 localStorage 也并到任务线程,tests/chat-store-adopt.test.mjs,已声明用例
+未登记视频上限时拒绝提交，并把设置旋钮与 Gemini 出路写明,tests/model-input-constraints.test.mjs,已声明用例
 未知能力/脏授权：不因拼写错误放行,tests/plugin-capability.test.mjs,已声明用例
 未知配置项被丢弃并告警，不会悄悄塞进引擎,tests/agent-config.test.mjs,已声明用例
-本机落盘搬到线上：产物整包交宿主，宿主给的目录名就是模型看到的交付凭据,tests/brain-app-server.test.mjs,已声明用例
+本地文件拒绝越界路径,tests/brain-render-screenshot.test.mjs,已声明用例
+本机落盘统一到服务端工作区：交付目录带绝对路径，run_command 能直接找到源码,tests/brain-app-server.test.mjs,已声明用例
+本轮才写出 package.json 时，收尾前仍能重新推断验收命令并自动跑,tests/brain-coding-session-runtime.test.mjs,已声明用例
+构建失败不能因为单测通过就判通过,tests/rebuild-acceptance.test.mjs,已声明用例
+构建门禁默认收起，只显示通过数量,tests/factory-no-milestone-codes.test.mjs,已声明用例
+校准档案：落盘最新报告并保留最近 5 次历史；API 路由鉴权与接线完整,tests/evaluator-calibration.test.mjs,已声明用例
 检索不会串味：查「git 提交」不该把文件读取排第一,tests/tool-surface.test.mjs,已声明用例
+检索：按任务描述命中统一 Manifest 多种类型，带分数与命中理由,tests/capability-discovery.test.mjs,已声明用例
+检索：空查询浏览全部可用能力；不相关查询不硬推；文本格式含下一步,tests/capability-discovery.test.mjs,已声明用例
+检索：能力标题/名称精确命中、类型过滤与停用可选,tests/capability-discovery.test.mjs,已声明用例
 检索：跨会话命中并给摘要；空 query 不返回整库,tests/brain-thread-store.test.mjs,已声明用例
+模型撰写规格：合法输出被采纳，但名称/权限始终沿用确定性基线,tests/capability-creation.test.mjs,已声明用例
+模型撰写规格：缺步骤/验收/边界、非法 JSON 或流程步数不足都整体回退模板,tests/capability-creation.test.mjs,已声明用例
 模型硬调用未接入的会话工具：回流明确出口而不是挂死,tests/brain-agent-protocol.test.mjs,已声明用例
+步骤能力键按包 id 与模板节点 id 生成，避免 6 个节点共用整包能力,tests/rebuild-canvas-template.test.mjs,已声明用例
+每个工作任务拥有独立的小逻对话与结果面板,tests/dock-panel-tabs.test.mjs,已声明用例
+汇总与文案：全部通过才通过，失败项带图片序号与原因,tests/media-visual-audit.test.mjs,已声明用例
+沙箱启动器具备 Job Object 资源上限与进程树终止,tests/windows-sandbox-hardening.test.mjs,已声明用例
 沙箱：会话三管道全开，且退出时一并杀进程树,tests/brain-stdin-session.test.mjs,已声明用例
 没人应答不挂等：宿主没连着事件流时当场回绝，不把模型吊在 60 秒超时上,tests/brain-app-server.test.mjs,已声明用例
+没显式传 cwd 时，从动过的文件反推最近 package.json 的仓库根,tests/brain-coding-session-runtime.test.mjs,已声明用例
+没有源码登记时，source 落在数据根 plugins/<key>/source,tests/plugin-storage.test.mjs,已声明用例
+没有真实产物时不生成空文件冒充,tests/rebuild-artifact-staging.test.mjs,已声明用例
 没超预算的结果原样返回,tests/brain-patch-and-truncation.test.mjs,已声明用例
 注入的 env 只堵外联不堵回环；批准即撤除,tests/brain-network-policy.test.mjs,已声明用例
 注册面：list_sessions 只在宿主实现 listSessions 时出现,tests/subagent-sessions.test.mjs,已声明用例
 注册面：宿主给了子 Agent 口才注册 dispatch_subagent；不给就不注册,tests/subagent-sessions.test.mjs,已声明用例
+混合批次：连续只读段并行、写工具作为串行栅栏、后段只读等写完成,tests/p1-tool-recovery-batch.test.mjs,已声明用例
+清单没做完：继续自动续跑,tests/continuation.test.mjs,已声明用例
+源码接线：Factory 优先模型撰写并在规格阶段记录来源；DCE 先验证再落库、失败回滚,tests/capability-creation.test.mjs,已声明用例
+源码接线：发现 API 与大脑服务端端口共用统一过滤检索实现,tests/capability-discovery.test.mjs,已声明用例
+满屏浏览器去掉圆角与边框，内容贴边铺满,tests/dock-panel-tabs.test.mjs,已声明用例
+澄清槽位继承与状态推进：用户确认值优先，轮数递增且有上限,tests/wish-understanding-closure.test.mjs,已声明用例
 状态库可写可查：同一会话覆盖写不重复记账，查询拿得到消息数与 token,tests/state-store.test.mjs,已声明用例
 环境主密钥：XIAOLUO_VAULT_KEY 优先，清缓存后仍能解；无 env 时 key 文件 0600（POSIX）,tests/brain-credential-vault.test.mjs,已声明用例
+目标合同统计：合并普通工作任务合同,tests/goal-contract-stats.test.mjs,已声明用例
+目标合同统计：无计划或坏数据时返回零值,tests/goal-contract-stats.test.mjs,已声明用例
+目标合同统计：汇总覆盖率、量化目标与修复计划数,tests/goal-contract-stats.test.mjs,已声明用例
+目标合同：保留显式任务映射并报告覆盖率,tests/goal-contract.test.mjs,已声明用例
+目标合同：未覆盖交付物自动补验收，无效引用被忽略,tests/goal-contract.test.mjs,已声明用例
+目标合同：模型漏写映射时自动补齐交付物与验收引用,tests/goal-contract.test.mjs,已声明用例
+目标合同：过滤空泛验收并自动补齐,tests/goal-contract.test.mjs,已声明用例
+目标转化评测：8 类目标转化样例全部通过且覆盖率为 100%,tests/goal-contract-eval.test.mjs,已声明用例
+目标转化：粗粒度任务按交付物自动拆解 + 跨任务目标变更追溯,tests/capability-closure-round2.test.mjs,已声明用例
 省略 input 就是轮询：没有新输出时返回空串而不是报错,tests/brain-stdin-session.test.mjs,已声明用例
 看门狗口径：20s 判超时，最多自动重启一次,tests/plugin-fault-isolation.test.mjs,已声明用例
+真实 Node runner 在同一进程内保留变量,tests/brain-code-mode.test.mjs,已声明用例
+真实多轮对话回放评测：6 个场景全部通过,tests/wish-replay-eval.test.mjs,已声明用例
 真实往返：首屏拿得到 banner，写一行拿回显，退出后带 exitCode,tests/brain-stdin-session.test.mjs,已声明用例
+真实链路：本地 HTML 截图返回尺寸/标题/console 报错，并落盘,tests/brain-render-screenshot.test.mjs,已声明用例
 真策略往返：hooks.toml 一改，闸门的裁决就跟着变,tests/brain-network-policy.test.mjs,已声明用例
 真跑一轮：模型调用与工具调用同 traceId，span 里没有消息正文,tests/brain-trace.test.mjs,已声明用例
 真跑失败：脚本保留，提示可用 read_file 排查,tests/brain-run-code.test.mjs,已声明用例
@@ -383,16 +636,23 @@ video models show the supported RunningHub providers,tests/model-protocol-option
 真跑：apply_patch 带 Move to 改名 + 改内容，旧文件删除、新文件落盘,tests/brain-patch-and-truncation.test.mjs,已声明用例
 真跑：dispatch_subagent 带角色 → 子 Agent 用角色提示词，协作板留下分工,tests/brain-agent-org.test.mjs,已声明用例
 真跑：session_start / user_prompt_submit 在轮首执行，permission_request 非 0 直接拒命令,tests/brain-hooks-events.test.mjs,已声明用例
+真跑：出厂全零表 + 视觉模型名 → 整桌截图的图片真挂进下一条请求；判无视觉时不挂,tests/brain-vision-routing.test.mjs,已声明用例
 真跑：匹配技能时系统消息注入提示，换话题后旧提示不残留,tests/brain-skill-selection.test.mjs,已声明用例
 真跑：常规命令照常执行；开启模型复核后 deny 也能拦住,tests/brain-guardian.test.mjs,已声明用例
 真跑：规则命中高危时命令根本没下发，模型拿到拒绝理由,tests/brain-guardian.test.mjs,已声明用例
 真跑：钩子命令失败只提醒不阻断（session_end 失败照样交付），且不误伤未命中的命令,tests/brain-hooks-events.test.mjs,已声明用例
 硬禁区不误伤：工作区内同名片段照常放行,tests/sandbox-policy.test.mjs,已声明用例
 硬禁区：系统目录与凭据目录即便 approved 也拒绝,tests/sandbox-policy.test.mjs,已声明用例
+确定性金标集：零模型全部判对，准确率 100%，误放行/误打回为 0,tests/evaluator-calibration.test.mjs,已声明用例
 空宿主也能跑通一轮：内核只靠 ports 契约,tests/brain-agent-protocol.test.mjs,已声明用例
+空手但正常收口（不是软收尾）：不续跑,tests/continuation.test.mjs,已声明用例
+空森林：没有文件内容时不伪造根节点,tests/mindmap-elixir.test.mjs,已声明用例
 空白 oldText 直接拒，避免整文件被塞进空白,tests/brain-patch-and-truncation.test.mjs,已声明用例
 端点判定：聊天只认 chat/completions 与 messages，图片/视频生成端点被挡,tests/brain-vision-routing.test.mjs,已声明用例
 第 7 批：model_request 每轮一次、stop 在交付后一次；四个新事件都能被识别,tests/brain-hooks-events.test.mjs,已声明用例
+第③站文字方案能拆成 1/2/3 三张卡,tests/rebuild-style-selection.test.mjs,已声明用例
+第④站人工确认写入结论，退回必须带备注,tests/rebuild-style-selection.test.mjs,已声明用例
+第⑤站优先回读编程会话落盘文件，而不是从 Markdown 拆代码,tests/rebuild-coding-artifacts.test.mjs,已声明用例
 第二宿主的抓取口绕不开 SSRF 闸门：内网地址直接拒，不去问老板,tests/brain-app-server.test.mjs,已声明用例
 第二宿主的文件口按 default 建：工作区外的绝对路径拦下，拒绝文案留下台阶,tests/brain-app-server.test.mjs,已声明用例
 第二宿主的服务口：路径围栏拦得住，拒绝文案与浏览器宿主逐字一致,tests/brain-app-server.test.mjs,已声明用例
@@ -400,51 +660,99 @@ video models show the supported RunningHub providers,tests/model-protocol-option
 第二宿主的长期记忆：首轮注入读得到服务端档，add_memory 真写进文件,tests/brain-app-server.test.mjs,已声明用例
 策略写错取值退回 open，不静默全拦,tests/brain-network-policy.test.mjs,已声明用例
 策略用例全绿（风险 + 网络 + 禁区 + 审批四组）,tests/sandbox-policy.test.mjs,已声明用例
+管线顺序固定：before → execute → after,tests/tool-pipeline.test.mjs,已声明用例
+系统强停但模型给了答复、又没建清单：判未完成而不是完成,tests/continuation.test.mjs,已声明用例
 系统级隔离档默认 auto：落点打不了标就如实降级，不假装有防护,tests/sandbox-policy.test.mjs,已声明用例
 索引检索：排序 + 子目录过滤 + 缓存命中,tests/brain-file-index.test.mjs,已声明用例
 线格式解析：流式拼出来的形状与非流式整包逐字一致（两种方言）,tests/brain-app-server.test.mjs,已声明用例
 线程生命周期：start/read/capabilities 都是真往返，工具面只有已接闸门的那些,tests/brain-app-server.test.mjs,已声明用例
+结果去向节点走内置解析：不占模型、不进入待绑定,tests/rebuild-canvas-template.test.mjs,已声明用例
 结果去向：覆盖原图复用已有结果卡片，另存新图保持新建占位,tests/result-slot-flow.test.mjs,已声明用例
+统一工具管线：MCP 工具也过前置钩子，后置钩子对所有工具生效,tests/brain-hooks-events.test.mjs,已声明用例
+续聊修改会把上一版计划目标/交付物/任务/验收带入规划提示词,tests/intent-and-canvas-scale.test.mjs,已声明用例
+续聊修改：检测时长/画幅冲突并生成旧→新 diff,tests/wish-understanding-eval.test.mjs,已声明用例
+续跑时沿用原 3 步计划与原产物，不被新回合的 2 步计划覆盖,tests/brain-run-projection.test.mjs,已声明用例
+续跑次数到顶：停下等老板,tests/continuation.test.mjs,已声明用例
+编程会话执行器真实读写并用 data.files 交付,tests/rebuild-coding-artifacts.test.mjs,已声明用例
+编程需求会建会话、记文件，并在收尾前自动验收失败后继续修,tests/brain-coding-session-runtime.test.mjs,已声明用例
+编辑：renameMindNode 不可替换文本，findMindNode 按布局 id 定位,tests/mindmap.test.mjs,已声明用例
 缩进写错也能命中（第三级），替换后按新文本的缩进落,tests/brain-patch-and-truncation.test.mjs,已声明用例
+缺 turnId 的消息归到前一个回合，不落到对话末尾,tests/chat-message-order.test.mjs,已声明用例
+缺愿望单字段的计划：规范化自动兜底交付物与验收,tests/wishful-plan.test.mjs,已声明用例
+缺角色匹配：岗位职责/关键词命中现成能力就复用，泛词不硬凑,tests/team-design.test.mjs,已声明用例
+置信度校准：默认/低置信槽位与多条默认前提会确定性封顶并给出原因,tests/wish-understanding-closure.test.mjs,已声明用例
 老工作区不播种：已有内容且没配过策略，不会被悄悄改成 loopback,tests/sandbox-policy.test.mjs,已声明用例
 老板中途把权限切到「全部访问」：下一轮按新档位建围栏，历史一条不丢,tests/brain-app-server.test.mjs,已声明用例
 老板按停止时会话一并回收，不留孤儿进程,tests/brain-stdin-session.test.mjs,已声明用例
+能力创造：版本升级复用 + 功能试跑失败后自动迭代改写指令,tests/capability-closure-round2.test.mjs,已声明用例
+能力发现：概念向量语义召回 + 静态可执行性 + 真实探活,tests/capability-closure-round2.test.mjs,已声明用例
 能力声明只看本机有没有那个口：MCP 空清单换不来一个 mcp 口,tests/brain-host-bridge.test.mjs,已声明用例
 能力目录：五类对外能力 + 服务端只执行其中三类,tests/plugin-capability.test.mjs,已声明用例
 能力说明段与注册同源：说有的就是注册的,tests/brain-agent-protocol.test.mjs,已声明用例
+能力说明段每轮重注：换面孔后历史里那份旧清单不许再骗小逻,tests/brain-agent-protocol.test.mjs,已声明用例
 能力面谈判：宿主没声明的代跑口不注册，声明了才搬到线上,tests/brain-app-server.test.mjs,已声明用例
 脚本内容也过 guardian：危险代码在落盘前就被拒,tests/brain-run-code.test.mjs,已声明用例
+自动续跑守门：完成 / 中断 / 没推进 / 换会话 / 触达上限都不续,tests/brain-run-projection.test.mjs,已声明用例
 落盘：span 带 traceId/父 span/耗时/状态，长属性截断，不写正文,tests/brain-trace.test.mjs,已声明用例
 行尾空白差一点也能命中（第二级）,tests/brain-patch-and-truncation.test.mjs,已声明用例
 补发不含反向工具请求：机器应答的动作重放一次，就是白跑一遍副作用,tests/brain-app-server.test.mjs,已声明用例
 裁决合成：关闭放行、规则 high 直接拒、medium 转复核、模型 deny 生效、模型失败退回复核,tests/brain-guardian.test.mjs,已声明用例
 规则信号：凭据外发 / 管道执行远端脚本 / 强制推送 / 反取证 → high；越界批删 → medium,tests/brain-guardian.test.mjs,已声明用例
+视觉判定：出厂全零素材表不是否定（text 连接默认值），回落 modalities 与名字,tests/brain-vision-routing.test.mjs,已声明用例
 视觉判定：没有约束时按 modalities 与模型族名兜底,tests/brain-vision-routing.test.mjs,已声明用例
 视觉判定：登记处 image 上限优先于名字（0 = 明确否定，>0 = 明确肯定）,tests/brain-vision-routing.test.mjs,已声明用例
+视觉抽检服务：无图片/无模型如实不可用，注入模型按图片输入执行并解析,tests/media-visual-audit.test.mjs,已声明用例
+视觉模型选择：仅文本协议且显式配置图片额度的健康模型可用,tests/media-visual-audit.test.mjs,已声明用例
+角色硬边界：研究员即使 canWrite=true 也降级只读，并在状态与日志留痕,tests/agent-collaboration.test.mjs,已声明用例
 角色解析：显式优先；审查/实现/调研按措辞落位,tests/brain-agent-org.test.mjs,已声明用例
+解析：# 标题与缩进列表混排成一棵树,tests/mindmap.test.mjs,已声明用例
 解析：[[hook]] 块 + 老写法（不写 when）默认 pre，未知事件整条丢弃,tests/brain-hooks-events.test.mjs,已声明用例
 解析：只认 `- 名字 | skill | 描述`，其它清单行忽略,tests/brain-skill-selection.test.mjs,已声明用例
+解析：多个顶层主题成森林；围栏代码块不进图,tests/mindmap.test.mjs,已声明用例
+计划保留愿望单：交付物、约束、验收标准,tests/wishful-plan.test.mjs,已声明用例
+试跑样本构造：默认验收标准与样本任务可用，重试提示包含上次失败原因,tests/capability-trial.test.mjs,已声明用例
+语义一致性校准：正常验收器 100% 一致；全判通过会暴露误放行,tests/evaluator-calibration.test.mjs,已声明用例
+超时强杀后 Job Object 同样清理后台孙进程,tests/windows-sandbox-hardening.test.mjs,已声明用例
+跨路径仅参考时验收结论标明未签同渲染基线,tests/rebuild-acceptance.test.mjs,已声明用例
+跨轮继承：上一轮用户确认槽位不丢，本轮明确新值可覆盖,tests/wish-understanding-closure.test.mjs,已声明用例
 路径围栏：相对 ../../ 落点同样算越界，cwd 监狱兜不住它,tests/brain-stdin-session.test.mjs,已声明用例
-路由接线：先追加事件再写快照；半份快照读路径改走事件流重建,tests/thread-event-log.test.mjs,已声明用例
+路由接线：事件流恢复带 UI，写盘前先判断 UI 时间线，本地存储只在服务端失败时兜底,tests/thread-event-log.test.mjs,已声明用例
+路由接线：回滚只追加 replace 事件，并同步截断快照的 messages 与 lastTurnId,tests/turn-revert.test.mjs,已声明用例
+轮首注入编程会话上下文：先清旧、再推当前仓库与最近验证,tests/brain-coding-session.test.mjs,已声明用例
+软收尾且空手：给两次空手续跑机会，第三次停下,tests/continuation.test.mjs,已声明用例
 输出被长度上限掐断时真续跑，且换的是拆分策略不是原样重试,tests/brain-agent-protocol.test.mjs,已声明用例
+边界缺失、越界、非法回合号都明确拒绝,tests/turn-revert.test.mjs,已声明用例
 迁移：mcp.json 里像凭据的明文挪进钥匙串并换成 vault://，非密钥字段不动,tests/brain-mcp-secrets-vault.test.mjs,已声明用例
+运行回滚：只重置目标节点及其下游，保留上游结果,tests/kernel-rollback.test.mjs,已声明用例
+迟到的旧回合结果插回原回合，不落到新提问后面,tests/chat-message-order.test.mjs,已声明用例
 选技能：显式点名最高分，描述重叠次之，不相关为零,tests/brain-skill-selection.test.mjs,已声明用例
 逐字显形走线：宿主收到 begin/delta*/end，定稿事件带 fromStream,tests/brain-app-server.test.mjs,已声明用例
 逐字符命中：包括不在行首的片段,tests/brain-patch-and-truncation.test.mjs,已声明用例
 遍历：跳过产物目录与点目录，保留 .env.example，超上限截断,tests/brain-file-index.test.mjs,已声明用例
+部署后自动锁定项目目录：相对读写与 run_command 不再落回工作区根,tests/brain-coding-session-runtime.test.mjs,已声明用例
 配置解析：egress 开关、凭据块、缺字段丢弃、写错退回关闭,tests/brain-egress-proxy.test.mjs,已声明用例
 配置解析：默认开、rules；[guardian] 可关可换模型,tests/brain-guardian.test.mjs,已声明用例
 配置面板已接到设置页：读 GET / 存 PUT，环境变量覆盖的项不可改,tests/agent-config.test.mjs,已声明用例
 重放缓冲不被碎帧挤掉：delta 只走直播，补发交还边界与卡片,tests/brain-app-server.test.mjs,已声明用例
 重试背压：429 会重试，400 不重试，网络抖动重试一次后成功,tests/mcp-oauth-enterprise.test.mjs,已声明用例
+量化目标：抽取时长/画幅/数量/预算/截止时间并挂到计划,tests/goal-contract.test.mjs,已声明用例
 钥匙串：存取删 + 列表不回明文 + 换名贴密文解不开,tests/brain-mcp-secrets-vault.test.mjs,已声明用例
+钩子、线程条目与 goal：读得到、改得动、清得掉,tests/brain-ecosystem-rpc.test.mjs,已声明用例
+长期偏好记忆：只抽取明确的持久偏好，不把单次任务要求记成偏好,tests/wish-preferences.test.mjs,已声明用例
+长期偏好记忆：同句多偏好按类别去重并格式化注入提示词,tests/wish-preferences.test.mjs,已声明用例
 长结果保首尾、中间挖除，尾部报错不再被切掉,tests/brain-patch-and-truncation.test.mjs,已声明用例
 闸门关着就不报那三口：只读的控件枚举照报，问不到读数不收能力,tests/brain-host-bridge.test.mjs,已声明用例
 闸门关着的声明：整桌截屏从面上下来，只读枚举留着，能力段把两者分开说,tests/brain-app-server.test.mjs,已声明用例
 闸门：开席与续写共用同一道门，越界输入照样拦,tests/brain-stdin-session.test.mjs,已声明用例
+队首上移、队尾下移、未知 id 都原样返回（不越界）,tests/turn-queue.test.mjs,已声明用例
 非法值不静默改行为：退回上一层有效值并留告警,tests/agent-config.test.mjs,已声明用例
 面板接线：设置面板有「MCP 凭据」读写/迁移入口,tests/brain-mcp-secrets-vault.test.mjs,已声明用例
+预算收尾但清单已全部完成时，投影应给出 completed，宿主不再自动续跑,tests/brain-run-projection.test.mjs,已声明用例
+预算收尾但清单没做完时仍是 budget，宿主应自动续跑而不是停在收尾卡,tests/brain-run-projection.test.mjs,已声明用例
 预算极小也不炸，仍然两头都留,tests/brain-patch-and-truncation.test.mjs,已声明用例
+预算硬顶 + 软收尾时宿主仍应自动续跑（旧代码正是在这里停下）,tests/brain-run-projection.test.mjs,已声明用例
+验收命令推断与模型命令记账都有接线,tests/brain-coding-session.test.mjs,已声明用例
 默认 open 不改任何既有行为,tests/brain-network-policy.test.mjs,已声明用例
 默认全关：未授权一律拒绝，并给出「去哪开」的指引,tests/plugin-capability.test.mjs,已声明用例
 默认关闭：没设 XIAOLUO_TRACE_DIR 时不落盘、不建目录,tests/brain-trace.test.mjs,已声明用例
+默认连带下游：沿边扩展全部后继节点,tests/kernel-retry.test.mjs,已声明用例

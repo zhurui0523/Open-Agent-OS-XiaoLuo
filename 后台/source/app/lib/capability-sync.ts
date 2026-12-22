@@ -71,7 +71,10 @@ export function modelMatchesCapability(
   capability: Capability | CapabilitySnapshot | null | undefined,
   kind: NodeKind,
 ) {
-  if (model.enabled === false || !model.modalities.includes(kind)) return false;
+  const modalityMatch =
+    model.modalities.includes(kind) ||
+    (kind === "document" && model.modalities.includes("text"));
+  if (model.enabled === false || !modalityMatch) return false;
   if (!capability || capability.executionMode === "builtin") return true;
   if (capability.executionMode === "remote") return false;
   const requirements = capability.modelRequirements ?? {};

@@ -1,0 +1,282 @@
+{
+  "stage": "P8.1",
+  "generatedAt": "2026-11-18T17:46:22.075Z",
+  "baseUrl": "http://127.0.0.1:3000",
+  "workspaceId": "7573a7c4-3612-453e-8e3d-2f855cbca2c5",
+  "summary": {
+    "total": 17,
+    "passed": 17,
+    "failed": 0,
+    "protocols": 10,
+    "components": 28,
+    "marketplaceItems": 1,
+    "marketplaceVersions": 2
+  },
+  "checks": {
+    "kernelBoundary": 401,
+    "protocolCount": 10,
+    "compatibilityMigration": "2.0",
+    "marketplace": {
+      "packageKey": "dev.skill.cli-demo",
+      "versions": 2,
+      "installCount": 1,
+      "rating": 5,
+      "reviewCount": 1
+    }
+  },
+  "items": [
+    {
+      "id": "A01",
+      "name": "内核管理",
+      "status": "passed",
+      "onlineEvidence": "未鉴权 kernel health=401；protocols=10；developer overview 可用",
+      "testEvidence": {
+        "files": [
+          "tests/security-hardening.test.mjs"
+        ],
+        "pass": 5,
+        "fail": 0,
+        "durationMs": 1389
+      }
+    },
+    {
+      "id": "A02",
+      "name": "Agent Runtime",
+      "status": "passed",
+      "onlineEvidence": "agent 组件 2 个",
+      "testEvidence": {
+        "files": [
+          "tests/brain-agent-org.test.mjs",
+          "tests/brain-agent-protocol.test.mjs",
+          "tests/brain-app-server.test.mjs"
+        ],
+        "pass": 49,
+        "fail": 0,
+        "durationMs": 4210
+      }
+    },
+    {
+      "id": "A03",
+      "name": "Agent 协作",
+      "status": "passed",
+      "onlineEvidence": "由 Graph / Workflow / App 集成用例证明",
+      "testEvidence": {
+        "files": [
+          "tests/graph-schema-contract.test.mjs",
+          "tests/workflow-marketplace-flow.test.mjs"
+        ],
+        "pass": 9,
+        "fail": 0,
+        "durationMs": 976
+      }
+    },
+    {
+      "id": "A04",
+      "name": "Skill 系统",
+      "status": "passed",
+      "onlineEvidence": "marketplace 2 个版本、安装 1 次",
+      "testEvidence": {
+        "files": [
+          "tests/package-import.test.mjs",
+          "tests/plugin-capability.test.mjs"
+        ],
+        "pass": 23,
+        "fail": 0,
+        "durationMs": 445
+      }
+    },
+    {
+      "id": "A05",
+      "name": "Plugin 系统",
+      "status": "passed",
+      "onlineEvidence": "plugin 组件 3 个",
+      "testEvidence": {
+        "files": [
+          "tests/plugin-fault-isolation.test.mjs",
+          "tests/plugin-runtime-shim.test.mjs"
+        ],
+        "pass": 9,
+        "fail": 0,
+        "durationMs": 330
+      }
+    },
+    {
+      "id": "A06",
+      "name": "Tool 系统",
+      "status": "passed",
+      "onlineEvidence": "Tool 协议存在且 Plugin 测试通过",
+      "testEvidence": {
+        "files": [
+          "tests/tool-surface.test.mjs",
+          "tests/plugin-runtime-shim.test.mjs"
+        ],
+        "pass": 9,
+        "fail": 0,
+        "durationMs": 335
+      }
+    },
+    {
+      "id": "A07",
+      "name": "App Runtime",
+      "status": "passed",
+      "onlineEvidence": "App 协议与应用运行用例通过",
+      "testEvidence": {
+        "files": [
+          "tests/brain-app-server.test.mjs",
+          "tests/workflow-marketplace-flow.test.mjs"
+        ],
+        "pass": 43,
+        "fail": 0,
+        "durationMs": 1774
+      }
+    },
+    {
+      "id": "A08",
+      "name": "Agent-App 通信",
+      "status": "passed",
+      "onlineEvidence": "AppAPI 集成用例通过",
+      "testEvidence": {
+        "files": [
+          "tests/brain-app-server.test.mjs",
+          "tests/workflow-marketplace-flow.test.mjs"
+        ],
+        "pass": 43,
+        "fail": 0,
+        "durationMs": 1774
+      }
+    },
+    {
+      "id": "A09",
+      "name": "Graph Engine",
+      "status": "passed",
+      "onlineEvidence": "图依赖、并行、条件与状态用例通过",
+      "testEvidence": {
+        "files": [
+          "tests/graph-schema-contract.test.mjs",
+          "tests/state-store.test.mjs"
+        ],
+        "pass": 12,
+        "fail": 0,
+        "durationMs": 2335
+      }
+    },
+    {
+      "id": "A10",
+      "name": "能力发现",
+      "status": "passed",
+      "onlineEvidence": "DCE 能力同步与意图规划用例通过",
+      "testEvidence": {
+        "files": [
+          "tests/dynamic-capability-sync.test.mjs",
+          "tests/intent-and-canvas-scale.test.mjs"
+        ],
+        "pass": 6,
+        "fail": 0,
+        "durationMs": 347
+      }
+    },
+    {
+      "id": "A11",
+      "name": "创建决策",
+      "status": "passed",
+      "onlineEvidence": "DCE 复用、组合与创建判断用例通过",
+      "testEvidence": {
+        "files": [
+          "tests/intent-and-canvas-scale.test.mjs",
+          "tests/dynamic-capability-sync.test.mjs"
+        ],
+        "pass": 6,
+        "fail": 0,
+        "durationMs": 303
+      }
+    },
+    {
+      "id": "A12",
+      "name": "用户澄清",
+      "status": "passed",
+      "onlineEvidence": "Guardian 与进度门禁用例通过",
+      "testEvidence": {
+        "files": [
+          "tests/brain-guardian.test.mjs",
+          "tests/brain-progress-gates.test.mjs"
+        ],
+        "pass": 11,
+        "fail": 0,
+        "durationMs": 336
+      }
+    },
+    {
+      "id": "A13",
+      "name": "动态生成",
+      "status": "passed",
+      "onlineEvidence": "组件导入、生成与 App Runtime 用例通过",
+      "testEvidence": {
+        "files": [
+          "tests/package-import.test.mjs",
+          "tests/brain-app-server.test.mjs"
+        ],
+        "pass": 56,
+        "fail": 0,
+        "durationMs": 1771
+      }
+    },
+    {
+      "id": "A14",
+      "name": "原任务恢复",
+      "status": "passed",
+      "onlineEvidence": "检查点与结果持久化用例通过",
+      "testEvidence": {
+        "files": [
+          "tests/state-store.test.mjs",
+          "tests/run-result-persistence.test.mjs"
+        ],
+        "pass": 8,
+        "fail": 0,
+        "durationMs": 2343
+      }
+    },
+    {
+      "id": "A15",
+      "name": "能力沉淀",
+      "status": "passed",
+      "onlineEvidence": "组件 28 个；Marketplace 可安装",
+      "testEvidence": {
+        "files": [
+          "tests/dynamic-capability-sync.test.mjs"
+        ],
+        "pass": 4,
+        "fail": 0,
+        "durationMs": 300
+      }
+    },
+    {
+      "id": "A16",
+      "name": "安全治理",
+      "status": "passed",
+      "onlineEvidence": "见 P8 安全审计报告",
+      "testEvidence": {
+        "files": [
+          "tests/security-hardening.test.mjs",
+          "tests/sandbox-policy.test.mjs"
+        ],
+        "pass": 18,
+        "fail": 0,
+        "durationMs": 631
+      }
+    },
+    {
+      "id": "A17",
+      "name": "SDK 与版本",
+      "status": "passed",
+      "onlineEvidence": "协议 10 类；Marketplace 2 个版本",
+      "testEvidence": {
+        "files": [
+          "tests/workflow-marketplace-flow.test.mjs"
+        ],
+        "pass": 4,
+        "fail": 0,
+        "durationMs": 856
+      }
+    }
+  ]
+}

@@ -32,6 +32,7 @@ export interface ChatWireMessage {
     | Array<
         | { type: "text"; text: string }
         | { type: "image_url"; image_url: { url: string } }
+        | { type: "input_audio"; input_audio: { data: string; format: string } }
       >;
   tool_calls?: Array<{
     id: string;

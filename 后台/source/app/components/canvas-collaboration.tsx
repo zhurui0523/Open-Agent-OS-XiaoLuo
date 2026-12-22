@@ -66,8 +66,7 @@ interface CollaborationPayload {
   cursor: number;
 }
 
-async function jsonRequest<T>(url: string, init?: RequestInit) {
-  const response = await fetch(url, {
+async function jsonRequest<T>(url: string, init?: RequestInit) {  const response = await fetch(url, {
     ...init,
     headers: {
       ...(init?.body ? { "content-type": "application/json" } : {}),
@@ -83,6 +82,13 @@ async function jsonRequest<T>(url: string, init?: RequestInit) {
     throw error;
   }
   return payload;
+}
+
+/** 403 只有在明确是权限问题时才算「被撤销」；网关来源校验一类拒绝不该把画布永久锁死 */
+function isRevokedError(cause: unknown) {
+  const error = cause as { status?: number; message?: string };
+  if (error?.status !== 403) return false;
+  return !/(来源无效|跨站|缺少可信请求来源)/.test(error.message ?? "");
 }
 
 export function useCanvasCollaboration(input: {
@@ -125,7 +131,7 @@ export function useCanvasCollaboration(input: {
         }),
       });
     } catch (cause) {
-      if ((cause as { status?: number }).status === 403) {
+      if (isRevokedError(cause)) {
         accessRevokedRef.current = true;
         setAccessRevoked(true);
       }
@@ -166,7 +172,7 @@ export function useCanvasCollaboration(input: {
       );
       setError("");
     } catch (cause) {
-      if ((cause as { status?: number }).status === 403) {
+      if (isRevokedError(cause)) {
         accessRevokedRef.current = true;
         setAccessRevoked(true);
         setError("你的画布访问权限已被撤销，协作连接已停止。");

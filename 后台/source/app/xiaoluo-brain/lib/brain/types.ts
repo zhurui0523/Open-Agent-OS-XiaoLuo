@@ -10,6 +10,7 @@
  */
 
 import type { DeliveryPackage } from "./delivery";
+import type { AgentGraphSnapshot } from "./agent-organization";
 
 // ---------- 基础领域类型（与现有 kernel / capability 对齐） ----------
 
@@ -44,6 +45,8 @@ export interface ChatMessage {
   content: string;
   /** 随消息直传模型的图片（多模态）：user 轮附件为图片时附带，模型可直接"看见" */
   images?: Array<{ mimeType: string; dataUrl: string }>;
+  /** 随消息直传模型的音频（ACP prompt audio 块 / 音频附件）：交给支持 input_audio 的模型 */
+  audio?: Array<{ mimeType: string; dataUrl: string }>;
   /** 工具调用（assistant 轮） */
   toolCalls?: ToolCall[];
   /** 工具结果（tool 轮），与 toolCallId 对应 */
@@ -123,6 +126,27 @@ export interface CodeArtifact {
     failed?: number;
     summary?: string;
   };
+}
+
+/**
+ * 编程会话（Coding Session）：跨轮/跨刷新保留仓库上下文，避免每轮重新找文件、重新猜验证命令。
+ * 只存相对工作区的路径，不存绝对路径与凭据。
+ */
+export interface CodingSession {
+  /** 仓库/子目录相对工作区路径；空串 = 工作区根 */
+  repoPath: string;
+  /** 本轮编程目标（用户原话摘要） */
+  goal: string;
+  startedAt: number;
+  updatedAt: number;
+  /** 本会话动过的文件（上限 50，新的在前） */
+  files: string[];
+  /** 自动推断/模型声明的验收命令 */
+  verifyCommand?: string;
+  /** 最近一次会话验证（自动跑或模型跑） */
+  lastVerify?: { command: string; exitCode: number; summary: string; at: number };
+  /** 本会话累计回合数 */
+  turns: number;
 }
 
 // ---------- 程序库（write_code 产物的落盘持久化） ----------
@@ -297,6 +321,8 @@ export interface ServiceRunInfo {
 export interface DeployProgramResult {
   /** 相对本地工作区的目录名（run_command / start_service 的 cwd 用它） */
   dir: string;
+  /** 本机绝对路径（宿主能报就报，供界面直接显示“文件在哪”） */
+  path?: string;
   fileCount: number;
 }
 
@@ -402,10 +428,18 @@ export interface ChatPersistence {
   dirtyCodeFiles?: string[];
   /** 断点续跑：本会话读过的文件清单（读后写纪律跨刷新延续） */
   readPaths?: string[];
+  /** 编程会话：跨刷新保留仓库、已改文件、验收命令与最近验证 */
+  codingSession?: CodingSession;
+  /** 多 Agent 图/身份/消息板：跨刷新保留分工与回填（8.5） */
+  agentGraph?: AgentGraphSnapshot;
   /** 分叉血统（conversation.ts）：本对话从哪条对话复制而来；缺省 = 主干对话 */
   forkedFrom?: string;
   /** 宿主已消费到的事件序号水位：事件流重连的补发只放这条之后的，已贴过的卡片不会二次进消息流 */
   lastSeq?: number;
+  /** 宿主界面回合号（本地递增，不跟内核 turnId 走）；服务端用它记回合边界，供回滚定位 */
+  lastTurnId?: number;
+  /** GET 回填：事件流里已有回合边界，可执行回滚（旧线程没有边界时为 false） */
+  revertReady?: boolean;
   savedAt: number;
 }
 

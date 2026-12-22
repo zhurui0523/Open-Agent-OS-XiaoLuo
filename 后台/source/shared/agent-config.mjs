@@ -13,13 +13,13 @@ export const CONFIG_SCHEMA = [
   {
     key: "agent.maxStepsPerTurn",
     type: "number",
-    default: 40,
+    default: 80,
     min: 1,
     max: 200,
-    describe: "单轮工具步数上限（到顶走软收尾，可一句话续跑）",
+    describe: "单轮工具步数上限（到顶走软收尾；有进展会自动续跑）",
   },
-  { key: "agent.tokenBudgetSoft", type: "number", default: 120000, min: 10000, max: 2000000, describe: "单轮 token 软顶（超了注入收尾提醒）" },
-  { key: "agent.tokenBudgetHard", type: "number", default: 200000, min: 20000, max: 4000000, describe: "单轮 token 硬顶（安全阀压缩用尽才收尾）" },
+  { key: "agent.tokenBudgetSoft", type: "number", default: 160000, min: 10000, max: 2000000, describe: "单轮 token 软顶（超了注入收尾提醒）" },
+  { key: "agent.tokenBudgetHard", type: "number", default: 300000, min: 20000, max: 4000000, describe: "单轮 token 硬顶（安全阀压缩用尽才收尾）" },
   { key: "agent.contextBudget", type: "number", default: 140000, min: 10000, max: 4000000, describe: "上下文窗口预算（压缩与百分比口径的分母）" },
   { key: "agent.maxCompactsPerTurn", type: "number", default: 3, min: 1, max: 20, describe: "单轮最多压缩次数" },
   {
@@ -31,8 +31,8 @@ export const CONFIG_SCHEMA = [
     describe: "上下文用到多少百分比就触发压缩（100 = 撑满才压）",
   },
   { key: "agent.maxToolResultChars", type: "number", default: 4000, min: 500, max: 64000, describe: "工具结果回流历史的最大字符数" },
-  { key: "agent.turnWallClockSoftMs", type: "number", default: 10 * 60 * 1000, min: 60_000, max: 3_600_000, describe: "整轮墙钟软闸（毫秒）" },
-  { key: "agent.turnWallClockHardMs", type: "number", default: 25 * 60 * 1000, min: 60_000, max: 7_200_000, describe: "整轮墙钟硬闸（毫秒）" },
+  { key: "agent.turnWallClockSoftMs", type: "number", default: 15 * 60 * 1000, min: 60_000, max: 3_600_000, describe: "整轮墙钟软闸（毫秒）" },
+  { key: "agent.turnWallClockHardMs", type: "number", default: 40 * 60 * 1000, min: 60_000, max: 7_200_000, describe: "整轮墙钟硬闸（毫秒）" },
   {
     key: "security.approvalMode",
     type: "enum",

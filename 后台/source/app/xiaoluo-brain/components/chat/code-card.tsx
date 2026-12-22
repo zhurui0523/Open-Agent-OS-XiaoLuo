@@ -294,8 +294,8 @@ export function CodeCard({ artifact, onPreview, fill = false, onFileChange, onSh
           下载文件
         </button>
         {onShareToCapability && (
-          <button style={styles.btn} onClick={onShareToCapability} title="生成插件并安装到能力中心">
-             分享到能力中心
+          <button style={styles.btn} onClick={onShareToCapability} title="生成插件并安装到应用中心">
+             分享到应用中心
           </button>
         )}
         {previewable && onPreview && (

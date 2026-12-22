@@ -9,8 +9,10 @@ import { jsonError, requireUser } from "../../../../../lib/auth";
 import { enforceRateLimit } from "../../../../../lib/rate-limit";
 import {
   getProgram,
+  permanentlyRemoveProgram,
   removeProgram,
   renameProgram,
+  restoreProgram,
 } from "../../../../../lib/brain-programs";
 
 export async function GET(
@@ -63,6 +65,35 @@ export async function PUT(
   }
 }
 
+export async function PATCH(
+  request: Request,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  try {
+    const user = await requireUser(request);
+    const { id } = await params;
+    const body = (await request.json().catch(() => ({}))) as {
+      action?: string;
+    };
+    if (body.action !== "restore") {
+      return Response.json({ error: "不支持的操作" }, { status: 400 });
+    }
+    await enforceRateLimit({
+      subject: user.id,
+      route: "brain:programs",
+      max: 60,
+      windowMs: 60_000,
+    });
+    const restored = await restoreProgram(user.id, id);
+    if (!restored) {
+      return Response.json({ error: "回收站中没有该程序" }, { status: 404 });
+    }
+    return Response.json({ ok: true, restored: true });
+  } catch (error) {
+    return jsonError(error, "恢复小逻程序失败");
+  }
+}
+
 export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -70,14 +101,25 @@ export async function DELETE(
   try {
     const user = await requireUser(request);
     const { id } = await params;
+    const permanent = new URL(request.url).searchParams.get("permanent") === "1";
     await enforceRateLimit({
       subject: user.id,
       route: "brain:programs",
       max: 60,
       windowMs: 60_000,
     });
-    await removeProgram(user.id, id);
-    return Response.json({ ok: true });
+    if (permanent) {
+      const removed = await permanentlyRemoveProgram(user.id, id);
+      if (!removed) {
+        return Response.json({ error: "回收站中没有该程序" }, { status: 404 });
+      }
+      return Response.json({ ok: true, permanent: true });
+    }
+    const trashed = await removeProgram(user.id, id);
+    if (!trashed) {
+      return Response.json({ error: "程序不存在" }, { status: 404 });
+    }
+    return Response.json({ ok: true, recoverableDays: 30 });
   } catch (error) {
     return jsonError(error, "删除小逻程序失败");
   }

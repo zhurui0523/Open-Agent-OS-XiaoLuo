@@ -587,7 +587,7 @@ export function PersonalSettings({
               <header>
                 <div>
                   <h3>登录设备</h3>
-                  <p>查看并退出已登录小逻Agent OS 的浏览器和设备。</p>
+                  <p>查看并退出已登录open AI agent OS 的浏览器和设备。</p>
                 </div>
                 <button
                   type="button"

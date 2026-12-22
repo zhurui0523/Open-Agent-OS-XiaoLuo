@@ -131,21 +131,21 @@ export function McpSecretsPanel() {
   }
 
   return (
-    <section style={{ border: "1px solid #e5e7eb", borderRadius: 10, overflow: "hidden" }}>
-      <header style={{ background: "#f9fafb", padding: "10px 14px", borderBottom: "1px solid #e5e7eb" }}>
-        <div style={{ fontWeight: 600, color: "#111827" }}>MCP 凭据</div>
-        <div style={{ fontSize: 12, color: "#6b7280" }}>
+    <section style={{ border: "1px solid #e9e9f0", borderRadius: 10, overflow: "hidden" }}>
+      <header style={{ background: "#fafafb", padding: "10px 14px", borderBottom: "1px solid #e9e9f0" }}>
+        <div style={{ fontWeight: 600, color: "#17161c" }}>MCP 凭据</div>
+        <div style={{ fontSize: 12, color: "#726f80" }}>
           本机 AES-256-GCM 加密保存；mcp.json 里写 <code>vault://名字</code> 引用，明文不再落配置
         </div>
       </header>
       <div style={{ padding: "12px 14px", display: "grid", gap: 8 }}>
-        {items.length === 0 && <div style={{ fontSize: 12, color: "#6b7280" }}>还没有保存任何凭据。</div>}
+        {items.length === 0 && <div style={{ fontSize: 12, color: "#726f80" }}>还没有保存任何凭据。</div>}
         {items.map((item) => (
           <div key={item.name} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 13 }}>
             <span>
               <code>{item.name}</code>
-              {item.note ? <span style={{ marginLeft: 8, color: "#6b7280", fontSize: 12 }}>{item.note}</span> : null}
-              <span style={{ marginLeft: 8, color: "#9ca3af", fontSize: 12 }}>
+              {item.note ? <span style={{ marginLeft: 8, color: "#726f80", fontSize: 12 }}>{item.note}</span> : null}
+              <span style={{ marginLeft: 8, color: "#a2a0ae", fontSize: 12 }}>
                 {item.updatedAt ? new Date(item.updatedAt).toLocaleString() : ""}
               </span>
             </span>
@@ -158,7 +158,7 @@ export function McpSecretsPanel() {
           <input value={name} onChange={(event) => setName(event.target.value)} placeholder="名字，如 github.TOKEN" style={{ padding: "7px 10px", border: "1px solid #d1d5db", borderRadius: 8, fontSize: 13, minWidth: 200 }} />
           <input value={value} onChange={(event) => setValue(event.target.value)} placeholder="凭据值（不会回显）" type="password" style={{ padding: "7px 10px", border: "1px solid #d1d5db", borderRadius: 8, fontSize: 13, minWidth: 220 }} />
           <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="备注（可选）" style={{ padding: "7px 10px", border: "1px solid #d1d5db", borderRadius: 8, fontSize: 13, minWidth: 140 }} />
-          <button type="button" disabled={busy || !name.trim() || !value} onClick={() => void saveSecret()} style={{ padding: "7px 14px", borderRadius: 8, border: "none", background: "#111827", color: "#fff", cursor: "pointer", fontSize: 13 }}>
+          <button type="button" disabled={busy || !name.trim() || !value} onClick={() => void saveSecret()} style={{ padding: "7px 14px", borderRadius: 8, border: "none", background: "#17161c", color: "#fff", cursor: "pointer", fontSize: 13 }}>
             加密保存
           </button>
           <button type="button" disabled={busy} onClick={() => void migrate()} style={{ padding: "7px 14px", borderRadius: 8, border: "1px solid #d1d5db", background: "#fff", cursor: "pointer", fontSize: 13 }}>
@@ -264,10 +264,10 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
 
   return (
     <div style={{ display: "grid", gap: 18 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#111827", fontWeight: 700 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, color: "#17161c", fontWeight: 700 }}>
         <SlidersHorizontal size={18} />
         <span>Agent 配置</span>
-        <span style={{ fontSize: 12, fontWeight: 400, color: "#6b7280" }}>
+        <span style={{ fontSize: 12, fontWeight: 400, color: "#726f80" }}>
           改动只写工作区层；带「环境变量」的项会被 env 覆盖，界面里改不动
         </span>
       </div>
@@ -281,10 +281,10 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
       )}
 
       {grouped.map((group) => (
-        <section key={group.id} style={{ border: "1px solid #e5e7eb", borderRadius: 10, overflow: "hidden" }}>
-          <header style={{ background: "#f9fafb", padding: "10px 14px", borderBottom: "1px solid #e5e7eb" }}>
-            <div style={{ fontWeight: 600, color: "#111827" }}>{group.title}</div>
-            {group.hint && <div style={{ fontSize: 12, color: "#6b7280" }}>{group.hint}</div>}
+        <section key={group.id} style={{ border: "1px solid #e9e9f0", borderRadius: 10, overflow: "hidden" }}>
+          <header style={{ background: "#fafafb", padding: "10px 14px", borderBottom: "1px solid #e9e9f0" }}>
+            <div style={{ fontWeight: 600, color: "#17161c" }}>{group.title}</div>
+            {group.hint && <div style={{ fontSize: 12, color: "#726f80" }}>{group.hint}</div>}
           </header>
           <div>
             {group.rows.map((row) => {
@@ -305,8 +305,8 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
                   }}
                 >
                   <div>
-                    <div style={{ fontFamily: "ui-monospace, monospace", fontSize: 13, color: "#111827" }}>{row.key}</div>
-                    <div style={{ fontSize: 12, color: "#6b7280" }}>
+                    <div style={{ fontFamily: "ui-monospace, monospace", fontSize: 13, color: "#17161c" }}>{row.key}</div>
+                    <div style={{ fontSize: 12, color: "#726f80" }}>
                       {row.describe ?? ""}
                       {row.type === "number" && row.min !== undefined && row.max !== undefined
                         ? `（${row.min}–${row.max}，默认 ${formatValue(row.default)}）`
@@ -333,7 +333,7 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
                       padding: "2px 8px",
                       borderRadius: 999,
                       background: fromEnv ? "#eff6ff" : "#f3f4f6",
-                      color: fromEnv ? "#1d4ed8" : "#4b5563",
+                      color: fromEnv ? "#1d4ed8" : "#565463",
                       whiteSpace: "nowrap",
                     }}
                   >
@@ -347,10 +347,10 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
       ))}
 
       {flagNames.length > 0 && (
-        <section style={{ border: "1px solid #e5e7eb", borderRadius: 10, overflow: "hidden" }}>
-          <header style={{ background: "#f9fafb", padding: "10px 14px", borderBottom: "1px solid #e5e7eb" }}>
-            <div style={{ fontWeight: 600, color: "#111827" }}>功能开关</div>
-            <div style={{ fontSize: 12, color: "#6b7280" }}>
+        <section style={{ border: "1px solid #e9e9f0", borderRadius: 10, overflow: "hidden" }}>
+          <header style={{ background: "#fafafb", padding: "10px 14px", borderBottom: "1px solid #e9e9f0" }}>
+            <div style={{ fontWeight: 600, color: "#17161c" }}>功能开关</div>
+            <div style={{ fontSize: 12, color: "#726f80" }}>
               <code>XIAOLUO_FLAGS=-name</code> 也能即刻关；这里改的是工作区层
             </div>
           </header>
@@ -368,7 +368,7 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
             >
               <span>
                 <span style={{ fontFamily: "ui-monospace, monospace" }}>{name}</span>
-                <span style={{ marginLeft: 8, fontSize: 12, color: "#6b7280" }}>
+                <span style={{ marginLeft: 8, fontSize: 12, color: "#726f80" }}>
                   {SOURCE_LABEL[payload.flagSources[name] ?? ""] ?? payload.flagSources[name] ?? ""}
                 </span>
               </span>
@@ -383,8 +383,6 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
         </section>
       )}
 
-      <McpSecretsPanel />
-
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
         <button
           type="button"
@@ -394,8 +392,8 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
             padding: "8px 16px",
             borderRadius: 8,
             border: "none",
-            background: dirtyKeys.length ? "#111827" : "#e5e7eb",
-            color: dirtyKeys.length ? "#fff" : "#9ca3af",
+            background: dirtyKeys.length ? "#17161c" : "#e9e9f0",
+            color: dirtyKeys.length ? "#fff" : "#a2a0ae",
             cursor: dirtyKeys.length ? "pointer" : "not-allowed",
             fontSize: 13,
           }}
@@ -412,7 +410,7 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
             gap: 4,
             padding: "8px 12px",
             borderRadius: 8,
-            border: "1px solid #e5e7eb",
+            border: "1px solid #e9e9f0",
             background: "#fff",
             color: "#374151",
             fontSize: 13,
@@ -422,7 +420,7 @@ export function AgentConfigPanel() {  const [payload, setPayload] = useState<Con
           <RotateCcw size={14} />
           还原改动
         </button>
-        {notice && <span style={{ fontSize: 12, color: "#6b7280" }}>{notice}</span>}
+        {notice && <span style={{ fontSize: 12, color: "#726f80" }}>{notice}</span>}
       </div>
     </div>
   );

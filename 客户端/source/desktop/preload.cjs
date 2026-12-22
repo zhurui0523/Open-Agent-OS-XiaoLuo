@@ -33,6 +33,15 @@ contextBridge.exposeInMainWorld("xiaoluoDesktop", {
   openSecondary: () => ipcRenderer.invoke("desktop:open-secondary"),
   openExternal: (payload) => ipcRenderer.invoke("desktop:open-external", payload),
   writeClipboard: (payload) => ipcRenderer.invoke("desktop:write-clipboard", payload),
+  saveFile: (payload) => ipcRenderer.invoke("desktop:save-file", payload), // 下载到系统下载目录并回报路径
+  revealPath: (payload) => ipcRenderer.invoke("desktop:reveal-path", payload), // 在文件夹中显示
+  setFullscreen: (payload) => ipcRenderer.invoke("desktop:set-fullscreen", payload), // 沉浸视图（标注器）进出系统全屏
+  onWindowReopened: (listener) => {
+    // 只有从托盘重新唤起的窗口才会收到：被别的窗口挡住再回来不算
+    const wrappedListener = () => listener();
+    ipcRenderer.on("desktop:window-reopened", wrappedListener);
+    return () => ipcRenderer.removeListener("desktop:window-reopened", wrappedListener);
+  },
   onStatus: (listener) => {
     const wrappedListener = (_event, status) => listener(status);
     ipcRenderer.on("desktop:status", wrappedListener);

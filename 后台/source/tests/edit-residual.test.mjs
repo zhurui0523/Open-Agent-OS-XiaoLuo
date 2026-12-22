@@ -102,6 +102,15 @@ test("主循环软收尾：最后一步有提醒，步数到顶补一次只写�
   assert.match(agent, /private async softClose/);
   assert.match(agent, /closedBy: closing \? "soft" : undefined/);
   assert.match(agent, /turnTokens >= config\.tokenBudgetHard/, "软收尾也要受硬顶约束");
+  assert.match(agent, /softClose\(tools, step \+ 1, true\)/, "预算硬顶也必须强制补一次收尾回合");
+  assert.match(agent, /buildFallbackClosing/, "模型收尾失败要有确定性终态摘要");
+  assert.match(agent, /closing: "fallback"/);
+  assert.match(agent, /这轮收尾|本轮收尾/);
+
+  const hook = readFileSync(new URL("../app/xiaoluo-brain/hooks/use-chat-agent.ts", import.meta.url), "utf8");
+  assert.match(hook, /shouldAutoResumeRun\(runSnapshot, turn/, "软收尾 / 预算耗尽后按统一判定决定是否续跑");
+  assert.match(hook, /const softClose = turn\?\.closedBy === "soft"/, "续跑提示需区分步数用尽与预算用尽");
+  assert.match(hook, /TRANSIENT_STATUS_TOOLS/, "等待心跳不应留在对话流里");
 
   const ports = readFileSync(new URL("../app/xiaoluo-brain/lib/brain/agent-ports.ts", import.meta.url), "utf8");
   assert.match(ports, /closedBy\?: "soft"/);

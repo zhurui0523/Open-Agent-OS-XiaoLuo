@@ -26,7 +26,9 @@ import { buildForkSnapshot, forkConversationId } from "./conversation";
 import { ChatAgent } from "./chat-agent";
 import { createServerPorts, type ApprovalRequest, type ModelCaller } from "./server-ports";
 import { buildChatToolSchemas } from "./chat-tools";
+import { startSpan, tracesEnabled } from "./trace";
 import * as wire from "./agent-wire";
+import { appendThreadEvents } from "./event-log";
 import type { ChatPersistence, McpToolInfo } from "./types";
 
 /** 线程闲置多久回收（回合跑完还挂着 = 白占内存；历史在宿主手里，重建走 thread/resume） */
@@ -49,6 +51,8 @@ const HOST_TOOL_TIMEOUT_MS: Record<wire.HostToolPort, number> = {
   uia: 90_000,
   ssh: 5 * 60_000,
   deploy: 60_000,
+  // 发布插件可能触发安装/校验，按外部工具档给 5 分钟
+  publishPlugin: 5 * 60_000,
   // MCP 工具是外部服务器在跑（爬虫、数据库查询都可能几分钟），按webdriver 同一档
   mcp: 5 * 60_000,
 };
@@ -240,8 +244,41 @@ function buildThreadPorts(input: ThreadPortsInput, holder: { thread?: AgentThrea
     getHostModelVision: () => holder.thread?.hostModelVision ?? false,
     /** 程序库落盘的任务名：现读线程上第一句老板原话，重建端口面也不用重传 */
     getTaskTitle: () => holder.thread?.taskTitle ?? "",
+    /** P1-1：工具生命周期进事件流（planned/started/completed/blocked），崩溃后按 toolCallId 判 unknown-outcome */
+    onToolLifecycle: (event) => {
+      const thread = holder.thread;
+      if (!thread) return;
+      void appendThreadEvents(thread.userId, thread.conversationId, [{ type: "tool", payload: { ...event } }]).catch(
+        (error) => {
+          console.error(
+            "[xiaoluo][tool-lifecycle] 写入线程事件失败：",
+            error instanceof Error ? error.message : String(error),
+          );
+        },
+      );
+    },
     auditApproval: (entry) => {
-      holder.thread?.agent.journal.append("approval", `审批留痕：${entry.ok ? "批准" : "拒绝"} ${entry.scope} ${entry.subject.slice(0, 60)}`);
+      holder.thread?.agent.journal.append("approval", `审批留痕：${entry.ok ? "批准" : "拒绝"} ${entry.scope} ${entry.subject.slice(0, 60)}`, {
+        scope: entry.scope,
+        ok: entry.ok,
+        reasons: entry.reasons,
+        subject: entry.subject.slice(0, 120),
+      });
+      // P1-10：审批决策并入当前回合 trace，和 llm.call / tool.* 用同一个 traceId 串起来
+      if (tracesEnabled()) {
+        const traceId = holder.thread?.agent.traceId();
+        const span = startSpan("approval.decide", {
+          ...(traceId ? { traceId } : {}),
+          attributes: {
+            conversationId: input.conversationId,
+            scope: entry.scope,
+            subject: entry.subject.slice(0, 120),
+            ok: entry.ok,
+            reasons: entry.reasons.join("；").slice(0, 180),
+          },
+        });
+        span.end("ok", { approved: entry.ok });
+      }
     },
   });
 }
@@ -300,6 +337,8 @@ function newThread(input: {
       goal: input.snapshot.goal,
       dirtyCodeFiles: input.snapshot.dirtyCodeFiles,
       readPaths: input.snapshot.readPaths,
+      codingSession: input.snapshot.codingSession ?? null,
+      agentGraph: input.snapshot.agentGraph ?? null,
     });
   }
   const thread: AgentThread = {
@@ -612,6 +651,8 @@ function snapshotOf(thread: AgentThread): wire.AgentThreadSnapshot {
     goal: s.goal,
     dirtyCodeFiles: s.dirtyCodeFiles,
     readPaths: s.readPaths,
+    codingSession: s.codingSession,
+    agentGraph: s.agentGraph,
   };
 }
 
@@ -629,6 +670,8 @@ function persistenceOf(thread: AgentThread): ChatPersistence {
     ...(s.goal ? { goal: s.goal } : {}),
     ...(s.dirtyCodeFiles.length ? { dirtyCodeFiles: s.dirtyCodeFiles } : {}),
     ...(s.readPaths.length ? { readPaths: s.readPaths } : {}),
+    ...(s.codingSession ? { codingSession: s.codingSession } : {}),
+    ...(s.agentGraph ? { agentGraph: s.agentGraph } : {}),
   };
 }
 
@@ -640,6 +683,8 @@ function snapshotFromPersistence(p: ChatPersistence): wire.AgentThreadSnapshot {
     goal: p.goal ?? null,
     dirtyCodeFiles: p.dirtyCodeFiles ?? [],
     readPaths: p.readPaths ?? [],
+    codingSession: p.codingSession ?? null,
+    agentGraph: p.agentGraph ?? null,
   };
 }
 
@@ -667,7 +712,13 @@ function startTurn(thread: AgentThread, params: wire.TurnStartParams): { turnId:
   thread.lastUsedAt = Date.now();
   // 任务名取这条对话的第一句原话（面板宿主那侧是 currentTask.title，同一口径）：程序库落盘靠它命名
   if (!thread.taskTitle) thread.taskTitle = params.text.slice(0, 120);
-  const pending = thread.agent.reply(params.text, params.attachments ?? [], params.images);
+  const pending = thread.agent.reply(
+    params.text,
+    params.attachments ?? [],
+    params.images,
+    params.workContract,
+    params.audio,
+  );
   const turnId = thread.agent.turnId;
   emit(thread, { method: "event/turn", phase: "started", turnId });
   void pending
@@ -685,6 +736,9 @@ function startTurn(thread: AgentThread, params: wire.TurnStartParams): { turnId:
           ...(outcome.interrupted !== undefined ? { interrupted: outcome.interrupted } : {}),
           ...(outcome.stopped !== undefined ? { stopped: outcome.stopped } : {}),
           ...(outcome.budgetExhausted !== undefined ? { budgetExhausted: outcome.budgetExhausted } : {}),
+          ...(outcome.closedBy !== undefined ? { closedBy: outcome.closedBy } : {}),
+          ...(outcome.progressed !== undefined ? { progressed: outcome.progressed } : {}),
+          ...(outcome.workEvaluation ? { workEvaluation: outcome.workEvaluation } : {}),
         },
       });
     })
@@ -800,6 +854,36 @@ async function dispatch(userId: string, method: wire.AgentRpcMethod, params: unk
       });
       return { conversationId, existed: false, seq: resumed.seq } satisfies wire.ThreadHandleResult;
     }
+    case "thread/revert": {
+      const p = params as (wire.ThreadRevertParams | undefined) ?? undefined;
+      const conversationId = wire.requireString(p, "conversationId");
+      const canvasId = wire.requireString(p, "canvasId");
+      const modelId = wire.requireString(p, "model");
+      const snapshot = wire.optionalObject<wire.AgentThreadSnapshot>(p, "snapshot");
+      if (!snapshot || !Array.isArray(snapshot.messages)) {
+        throw new wire.RpcParamError("thread/revert 需要截断后的 params.snapshot（含 messages）");
+      }
+      const decl = hostToolDecl(p);
+      const key = threadKey(userId, conversationId);
+      const existing = registry().get(key);
+      if (existing?.running) {
+        throw new wire.RpcParamError("回合还在跑，先 interrupt 再回滚");
+      }
+      // 旧线程不能复用：内存里的历史就是被回滚掉的那份。丢掉注册、按截断快照重建。
+      registry().delete(key);
+      const reverted = openThread({
+        userId,
+        conversationId,
+        canvasId,
+        modelId,
+        snapshot,
+        hostTools: decl.hostTools,
+        hostModelVision: decl.hostModelVision,
+        mcpTools: decl.mcpTools,
+        permissionMode: decl.permissionMode,
+      });
+      return { conversationId, existed: Boolean(existing), seq: reverted.seq } satisfies wire.ThreadHandleResult;
+    }
     case "thread/fork": {
       const p = params as (wire.ThreadForkParams | undefined) ?? undefined;
       const from = wire.requireString(p, "fromConversationId");
@@ -895,13 +979,99 @@ async function dispatch(userId: string, method: wire.AgentRpcMethod, params: unk
         .map((e) => ({ ts: e.ts, kind: String(e.kind), note: e.note }));
       return { entries };
     }
+    case "thread/goal/get": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      return { conversationId, goal: thread.agent.getGoal() } satisfies wire.ThreadGoalResult;
+    }
+    case "thread/goal/set": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const goal = wire.requireString(params, "goal");
+      const criteria = typeof (params as { criteria?: unknown } | undefined)?.criteria === "string" ? (params as { criteria: string }).criteria : "";
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      return { conversationId, goal: thread.agent.setGoal(goal, criteria) } satisfies wire.ThreadGoalResult;
+    }
+    case "thread/goal/clear": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      thread.agent.clearGoal();
+      return { conversationId, goal: null } satisfies wire.ThreadGoalResult;
+    }
+    case "agent/graph": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      return { conversationId, graph: thread.agent.getAgentGraph() } satisfies wire.AgentGraphResult;
+    }
+    case "agent/messages": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const limit = Number.isFinite((params as { limit?: number } | undefined)?.limit) ? Number((params as { limit: number }).limit) : 20;
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      return { conversationId, messages: thread.agent.getAgentMessages(limit) } satisfies wire.AgentMessagesResult;
+    }
+    case "skills/list": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      return { conversationId, skills: thread.agent.listSkills() } satisfies wire.SkillsListResult;
+    }
+    case "hooks/list": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      return { conversationId, hooks: await thread.agent.listHooks() } satisfies wire.HooksListResult;
+    }
+    case "plugins/list": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      return { conversationId, plugins: await thread.agent.listPlugins() } satisfies wire.PluginsListResult;
+    }
+    case "fs/watch": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const rawPaths = (params as { paths?: unknown } | undefined)?.paths;
+      if (!Array.isArray(rawPaths) || rawPaths.some((p) => typeof p !== "string")) {
+        throw new wire.RpcParamError("fs/watch 需要 params.paths（字符串数组）");
+      }
+      const rawSince = (params as { since?: unknown } | undefined)?.since;
+      if (rawSince !== undefined && (typeof rawSince !== "object" || rawSince === null || Array.isArray(rawSince))) {
+        throw new wire.RpcParamError("fs/watch 的 params.since 必须是 { 路径: 摘要 } 对象");
+      }
+      const since = rawSince as Record<string, string> | undefined;
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      return { conversationId, ...(await thread.agent.watchPaths(rawPaths, since)) } satisfies wire.FsWatchResult;
+    }
+    case "thread/items/list": {
+      const conversationId = wire.requireString(params, "conversationId");
+      const limit = Number.isFinite((params as { limit?: number } | undefined)?.limit) ? Number((params as { limit: number }).limit) : 50;
+      const thread = getThread(userId, conversationId);
+      if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收）");
+      return { conversationId, items: thread.agent.listThreadItems(limit) } satisfies wire.ThreadItemsResult;
+    }
     case "turn/start": {
       const conversationId = wire.requireString(params, "conversationId");
       const text = wire.requireString(params, "text");
       const thread = getThread(userId, conversationId);
       if (!thread) throw new StaleRpcError(wire.RPC.THREAD_NOT_FOUND, "线程不在服务里（可能已回收），请 thread/resume 重建");
-      const p = (params ?? {}) as { attachments?: string[]; images?: TurnStartParams["images"] };
-      const { turnId } = startTurn(thread, { conversationId, text, attachments: p.attachments, images: p.images });
+      const p = (params ?? {}) as {
+        attachments?: string[];
+        images?: TurnStartParams["images"];
+        audio?: TurnStartParams["audio"];
+        workContract?: TurnStartParams["workContract"];
+      };
+      const { turnId } = startTurn(thread, {
+        conversationId,
+        text,
+        attachments: p.attachments,
+        images: p.images,
+        audio: p.audio,
+        workContract: p.workContract,
+      });
       return { conversationId, turnId, started: true } satisfies wire.TurnStartResult;
     }
     case "turn/steer": {
@@ -980,6 +1150,7 @@ function snapshotToPersistenceFields(conversationId: string, s: wire.AgentThread
     ...(s.goal ? { goal: s.goal } : {}),
     ...(s.dirtyCodeFiles.length ? { dirtyCodeFiles: s.dirtyCodeFiles } : {}),
     ...(s.readPaths.length ? { readPaths: s.readPaths } : {}),
+    ...(s.agentGraph ? { agentGraph: s.agentGraph } : {}),
   };
 }
 

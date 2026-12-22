@@ -23,7 +23,10 @@
  * 本文件不出现任何浏览器全局：journal 在没有 indexedDB 时自动降级为内存账，引擎照跑。
  */
 
+import path from "node:path";
+import { FileCollabStore } from "../../../lib/brain-collab-store";
 import {
+  brainWorkspaceRoot,
   cancelSandboxedCommands,
   deleteSandboxPath,
   findSandboxFiles,
@@ -35,6 +38,7 @@ import {
   moveSandboxPath,
   readSandboxFile,
   runSandboxedGit,
+  sandboxPathExists,
   setupBrainService,
   stopBrainService,
   writeSandboxFile,
@@ -47,12 +51,31 @@ import {
   writeGatedSession,
   type CommandGateDenial,
 } from "../../../lib/brain-command-gate";
-import { BrainGatewayError, callBrainModel, type BrainModelCall, type CallBrainModelInput } from "../../../lib/brain-llm-gateway";
+import {
+  BrainGatewayError,
+  callBrainModel,
+  resolveBrainModelConnection,
+  type BrainModelCall,
+  type CallBrainModelInput,
+} from "../../../lib/brain-llm-gateway";
+import { captureScreenshotToWorkspace, findChromeExecutable, verifyWebPage } from "../../../lib/brain-render";
+import { parseModelInputConstraints } from "../../../lib/model-input-constraints";
+import { modelSupportsVision } from "../../../lib/model-vision";
 import { BrowseError, fetchPageDigest } from "../../../lib/brain-browse";
 import { FileMemoryStore } from "../../../lib/brain-memory";
 import { saveProgram as saveBrainProgram } from "../../../lib/brain-programs";
 import { runWebSearch } from "../../../lib/brain-search";
-import type { ChatAgentPorts, DesktopPort, SshPort, UiaPort, VisionPort, WebDriverPort } from "./agent-ports";
+import type {
+  ChatAgentPorts,
+  DesktopPort,
+  RenderPort,
+  SshPort,
+  UiaPort,
+  VisionPort,
+  WebDriverPort,
+} from "./agent-ports";
+import type { HookRule } from "./hooks";
+import type { ToolLifecycleEvent } from "./tool-recovery";
 import type { HostToolPort, PermissionMode } from "./agent-wire";
 import {
   mapCompletionResponse,
@@ -71,6 +94,7 @@ import {
   type CommandResult,
   type DeployProgramResult,
   type GitOp,
+  type McpResourceInfo,
   type McpToolInfo,
   type NodeRunResult,
   type PageDigest,
@@ -80,6 +104,11 @@ import {
   type StdinSessionResult,
 } from "./types";
 import type { GenerateMediaArgs } from "./chat-tools";
+import {
+  discoverCapabilitiesText,
+  resolveCanvasWorkspaceId,
+} from "../../../lib/capability-discovery-server";
+import { auditWorkspaceMediaVisuals } from "../../../lib/media-quality-audit-server";
 
 /** 审批请求（宿主实现：发 event/approval 并等 approval/decide） */
 export type ApprovalRequest = {
@@ -130,12 +159,16 @@ export interface ServerPortsOptions {
   hostTools?: HostToolPort[];
   /** 宿主报上来的 MCP 工具清单（只有声明了 mcp 口才用）：注册面就是这份，服务端不猜宿主连了啥 */
   mcpTools?: McpToolInfo[];
+  /** P1-9：宿主从已安装 Package Manifest 归一化后的 hooks（旧包为空） */
+  manifestHooks?: HookRule[];
   /** 当前模型有没有视觉（宿主判定）：只有 inspect_screen 用，所以每次调用现读，换模型不用重搭端口面 */
   getHostModelVision?(): boolean;
   /** 程序库落盘用的任务名（线程上老板的第一句原话）；没有就退回「未命名程序」，与面板宿主同口径 */
   getTaskTitle?(): string;
   /** 审批决策留痕（浏览器宿主落 localStorage，这里交给线程 journal） */
   auditApproval?(entry: { ts: number; scope: string; subject: string; ok: boolean; reasons: string[] }): void;
+  /** P1-1：工具生命周期观测（服务端线程宿主写事件流，用于 unknown-outcome 恢复） */
+  onToolLifecycle?(event: ToolLifecycleEvent): void;
 }
 
 /** 会话级批准记忆：同类同参 30 分钟内批过就不再问（与面板宿主同口径） */
@@ -258,10 +291,202 @@ export function createServerPorts(opts: ServerPortsOptions): ChatAgentPorts {
     ? { exec: async (req) => await hostCall<string>("ssh", "exec", [req]) }
     : undefined;
 
-  /** 本机程序落盘：写的是宿主这台机器的目录，服务端没有那个目录，所以只能请宿主代跑 */
+  /** 当前会话模型是否支持图片输入：宿主已声明过视觉就直用；否则查网关里的模型连接配置 */
+  const supportsVisionForCurrentModel = async (): Promise<boolean> => {
+    if (opts.getHostModelVision?.()) return true;
+    if (!opts.modelId || !opts.canvasId) return false;
+    try {
+      const { row } = await resolveBrainModelConnection(opts.userId, opts.canvasId, opts.modelId);
+      let modalities: string[] = [];
+      try {
+        const parsed = JSON.parse(row.modalitiesJson) as unknown;
+        if (Array.isArray(parsed)) modalities = parsed.map((item) => String(item));
+      } catch (error) {
+        console.warn("[xiaoluo][render] 模型 modalities 解析失败：", error instanceof Error ? error.message : String(error));
+      }
+      const constraints = parseModelInputConstraints(
+        row.inputConstraintsJson,
+        "text",
+        row.protocol ?? undefined,
+        row.modelName ?? undefined,
+      );
+      return modelSupportsVision({
+        modelId: row.modelName || row.name,
+        modalities,
+        inputConstraints: constraints,
+      });
+    } catch (error) {
+      console.warn("[xiaoluo][render] 判定当前模型视觉能力失败：", error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  };
+
+  /**
+   * 服务端网页截图：只要本机有 Chrome/Edge 就常开，不依赖桌面客户端。
+   * 截图落在用户工作区 renders/ 下；模型有视觉能力时由引擎把 dataUrl 附到下一步。
+   */
+  const render: RenderPort | undefined = findChromeExecutable()
+    ? {
+        async screenshot(req) {
+          const root = brainWorkspaceRoot(opts.userId);
+          let fileArg = req.file;
+          let previewTempDir: string | null = null;
+          try {
+            // 对话代码产物不在工作区文件系统里：file 指向产物时临时落盘一份再截图
+            if (fileArg && req.codeFiles?.length) {
+              const queryIndex = fileArg.indexOf("?");
+              const bare = (queryIndex >= 0 ? fileArg.slice(0, queryIndex) : fileArg).replace(/\\/g, "/").replace(/^\.?\//, "");
+              const existsInWorkspace = await sandboxPathExists(opts.userId, bare, mode);
+              if (!existsInWorkspace) {
+                const codeFiles = req.codeFiles;
+                const target = bare;
+                const targetBase = target.split("/").pop() ?? target;
+                const normalizeCodePath = (value: string) =>
+                  String(value ?? "").replace(/\\/g, "/").replace(/^\.?\//, "").replace(/^\/+/, "");
+                const matched =
+                  codeFiles.find((f) => normalizeCodePath(f.path) === target) ??
+                  (req.entryFile && normalizeCodePath(req.entryFile) === target
+                    ? codeFiles.find((f) => normalizeCodePath(f.path) === normalizeCodePath(req.entryFile as string))
+                    : undefined) ??
+                  codeFiles.find((f) => (normalizeCodePath(f.path).split("/").pop() ?? "") === targetBase);
+                if (matched) {
+                  const stamp = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+                  previewTempDir = ".xiaoluo-preview/" + stamp;
+                  for (const f of codeFiles) {
+                    const rel = normalizeCodePath(f.path);
+                    if (!rel || rel.includes("..")) continue;
+                    await writeSandboxFile(opts.userId, previewTempDir + "/" + rel, String(f.content ?? ""), undefined, mode);
+                  }
+                  fileArg = previewTempDir + "/" + normalizeCodePath(matched.path);
+                }
+              }
+            }
+            const { shot, path: relPath } = await captureScreenshotToWorkspace(root, {
+              url: req.url,
+              file: fileArg,
+              width: req.width,
+              height: req.height,
+              waitMs: req.waitMs,
+              format: req.format,
+              label: req.label,
+            });
+            return {
+              dataUrl: `data:${shot.mimeType};base64,${shot.bytes.toString("base64")}`,
+              width: shot.width,
+              height: shot.height,
+              path: relPath,
+              url: shot.url,
+              title: shot.title,
+              consoleErrors: shot.consoleErrors,
+              consoleLogs: shot.consoleLogs,
+              durationMs: shot.durationMs,
+            };
+          } finally {
+            if (previewTempDir) {
+              await deleteSandboxPath(opts.userId, previewTempDir).catch((error) => {
+                console.warn("[xiaoluo][render] 清理截图画布临时目录失败：", error instanceof Error ? error.message : String(error));
+              });
+            }
+          }
+        },
+        async verifyPreview(req) {
+          const root = brainWorkspaceRoot(opts.userId);
+          let fileArg = req.file;
+          let previewTempDir: string | null = null;
+          try {
+            // 对话代码产物不在工作区文件系统里：与 render_screenshot 一样临时落盘，验完即删
+            if (fileArg && req.codeFiles?.length) {
+              const queryIndex = fileArg.indexOf("?");
+              const bare = (queryIndex >= 0 ? fileArg.slice(0, queryIndex) : fileArg).replace(/\\/g, "/").replace(/^\.?\//, "");
+              const existsInWorkspace = await sandboxPathExists(opts.userId, bare, mode);
+              if (!existsInWorkspace) {
+                const codeFiles = req.codeFiles;
+                const target = bare;
+                const targetBase = target.split("/").pop() ?? target;
+                const normalizeCodePath = (value: string) =>
+                  String(value ?? "").replace(/\\/g, "/").replace(/^\.?\//, "").replace(/^\/+/, "");
+                const matched =
+                  codeFiles.find((f) => normalizeCodePath(f.path) === target) ??
+                  (req.entryFile && normalizeCodePath(req.entryFile) === target
+                    ? codeFiles.find((f) => normalizeCodePath(f.path) === normalizeCodePath(req.entryFile as string))
+                    : undefined) ??
+                  codeFiles.find((f) => (normalizeCodePath(f.path).split("/").pop() ?? "") === targetBase);
+                if (matched) {
+                  const stamp = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+                  previewTempDir = ".xiaoluo-preview/" + stamp;
+                  for (const f of codeFiles) {
+                    const rel = normalizeCodePath(f.path);
+                    if (!rel || rel.includes("..")) continue;
+                    await writeSandboxFile(opts.userId, previewTempDir + "/" + rel, String(f.content ?? ""), undefined, mode);
+                  }
+                  fileArg = previewTempDir + "/" + normalizeCodePath(matched.path);
+                }
+              }
+            }
+            return await verifyWebPage({
+              url: req.url,
+              file: fileArg,
+              workspaceRoot: root,
+              width: req.width,
+              height: req.height,
+              waitMs: req.waitMs,
+              steps: req.steps,
+            });
+          } finally {
+            if (previewTempDir) {
+              await deleteSandboxPath(opts.userId, previewTempDir).catch((error) => {
+                console.warn("[xiaoluo][render] 清理验证画布临时目录失败：", error instanceof Error ? error.message : String(error));
+              });
+            }
+          }
+        },
+        modelVision: supportsVisionForCurrentModel,
+      }
+    : undefined;
+
+  /**
+   * 本机程序落盘：必须和 fs / command 落进同一个工作区。
+   * 以前这里请桌面主进程代写，桌面工作区和服务端沙箱是两棵树；部署完
+   * run_command 在服务端树里找不到源码，模型只能再 list_dir 一遍——
+   * 现在直接写服务端沙箱工作区，并把绝对路径一起返回。
+   * 宿主声明 deploy 只表示「允许暴露这个工具」，真正落盘在服务端。
+   */
   const deployProgram = serves("deploy")
-    ? async (artifact: CodeArtifact, name?: string): Promise<DeployProgramResult> =>
-        await hostCall<DeployProgramResult>("deploy", "deployProgram", [artifact, name])
+    ? async (artifact: CodeArtifact, name?: string): Promise<DeployProgramResult> => {
+        const files = artifact.files ?? [];
+        if (!files.length) throw new Error("没有可落盘的文件：先 write_code 产出代码产物。");
+        if (files.length > 100) throw new Error("文件数超过上限（100）。");
+        const slug = (String(name ?? "").replace(/[^\w\u4e00-\u9fa5-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40)) || "program";
+        const dir = slug + "-" + Date.now().toString(36);
+        let total = 0;
+        for (const f of files) {
+          const rel = String(f?.path ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
+          const content = typeof f?.content === "string" ? f.content : "";
+          if (!rel || rel.includes("..")) throw new Error("非法文件路径：" + String(f?.path ?? ""));
+          if (Buffer.byteLength(content, "utf8") > 512 * 1024) throw new Error("单文件过大（>512KB）：" + rel);
+          total += Buffer.byteLength(content, "utf8");
+          if (total > 8 * 1024 * 1024) throw new Error("文件总量过大（>8MB）。");
+          await writeSandboxFile(opts.userId, dir + "/" + rel, content, undefined, mode);
+        }
+        return {
+          dir,
+          path: path.join(brainWorkspaceRoot(opts.userId), dir),
+          fileCount: files.length,
+        };
+      }
+    : undefined;
+
+  /**
+   * 发布插件到插件台：真正的安装请求由浏览器宿主发（带登录态与工作区头），
+   * 服务端只把最近一次产物 + 插件名搬过去。
+   */
+  const publishPlugin = serves("publishPlugin")
+    ? async (req: { name: string; description?: string; artifact: CodeArtifact }) =>
+        await hostCall<{ packageKey: string; version: string; name: string; entryPath: string; message: string }>(
+          "publishPlugin",
+          "publishPlugin",
+          [req],
+        )
     : undefined;
 
   /**
@@ -273,10 +498,14 @@ export function createServerPorts(opts: ServerPortsOptions): ChatAgentPorts {
         tools: opts.mcpTools ?? [],
         callTool: async (qualifiedName: string, args: Record<string, unknown>) =>
           await hostCall<string>("mcp", "callTool", [qualifiedName, args]),
+        listResources: async () => await hostCall<McpResourceInfo[]>("mcp", "listResources", []),
+        readResource: async (uri: string, server?: string) =>
+          await hostCall<string>("mcp", "readResource", [uri, server]),
       }
     : undefined;
 
   return {
+    ...(opts.manifestHooks?.length ? { manifestHooks: opts.manifestHooks } : {}),
     async callLLM(req) {
       const modelId = req.model || opts.modelId;
       if (!modelId) {
@@ -329,15 +558,18 @@ export function createServerPorts(opts: ServerPortsOptions): ChatAgentPorts {
     postUI: opts.emitUi,
 
     ...(opts.streamUI ? { streamUI: opts.streamUI } : {}),
+    ...(opts.onToolLifecycle ? { onToolLifecycle: opts.onToolLifecycle } : {}),
 
     // 以下八口全部由宿主代跑：宿主没在 thread/start 声明，这里就是 undefined，工具面里也就没有
     ...(generateMedia ? { generateMedia } : {}),
     ...(vision ? { vision } : {}),
+    ...(render ? { render } : {}),
     ...(desktop ? { desktop } : {}),
     ...(webdriver ? { webdriver } : {}),
     ...(uia ? { uia } : {}),
     ...(ssh ? { ssh } : {}),
     ...(deployProgram ? { deployProgram } : {}),
+    ...(publishPlugin ? { publishPlugin } : {}),
     ...(mcp ? { mcp } : {}),
 
     fs: {
@@ -368,7 +600,7 @@ export function createServerPorts(opts: ServerPortsOptions): ChatAgentPorts {
     },
 
     /** 子 Agent 口（第 4 项）：允许并行只读调研；写权限显式开（写仍走同一个沙箱 fs 口与路径围栏） */
-    subagent: { maxDepth: 1, write: true },
+    subagent: { maxDepth: 2, write: true },
 
     command: {
       async run(command, o): Promise<CommandResult> {
@@ -484,6 +716,55 @@ export function createServerPorts(opts: ServerPortsOptions): ChatAgentPorts {
 
     /** 长期记忆：档在 .data/brain-memory/{userId}.json，与 /api/v2/memory 那份镜像同一个文件 */
     memory: new FileMemoryStore(opts.userId),
+
+    /** 协作板：档在 .data/brain-collab/{userId}/{conversationId}.json，进程重启后恢复协作图 */
+    collabStore: new FileCollabStore(opts.userId, opts.conversationId),
+
+    /** 统一能力发现：与 /api/v2/capabilities/discover 共用同一份过滤 + 检索实现 */
+    async discoverCapabilities(req) {
+      return await discoverCapabilitiesText({
+        userId: opts.userId,
+        canvasId: opts.canvasId,
+        query: req.query,
+        kinds: req.kinds,
+        limit: req.limit,
+      });
+    },
+
+    /** 媒体视觉质量抽检：按画布反查工作区，复用工作区里支持图片输入的健康文本模型 */
+    async auditMediaVisuals(req) {
+      try {
+        const workspaceId = await resolveCanvasWorkspaceId(opts.canvasId);
+        if (!workspaceId) {
+          return {
+            ran: false,
+            passed: false,
+            totalImages: 0,
+            sampled: 0,
+            passedCount: 0,
+            averageScore: null,
+            verdicts: [],
+            unavailableReason: "未找到画布所属工作区，无法执行媒体视觉抽检",
+          };
+        }
+        return await auditWorkspaceMediaVisuals({
+          workspaceId,
+          media: req.media,
+          criteria: req.criteria,
+        });
+      } catch (error) {
+        return {
+          ran: false,
+          passed: false,
+          totalImages: 0,
+          sampled: 0,
+          passedCount: 0,
+          averageScore: null,
+          verdicts: [],
+          unavailableReason: `媒体视觉抽检不可用：${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+    },
 
     /**
      * 程序库自动落盘（策略 A）：write_code 每次成功就按对话 upsert 一份，与 /api/v2/brain/programs

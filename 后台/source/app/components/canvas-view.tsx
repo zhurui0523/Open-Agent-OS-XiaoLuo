@@ -6,7 +6,7 @@ import {
   Copy,
   Layers3,
   Maximize2,
-  PanelLeftOpen,
+  MessageSquare,
   Share2,
   Sparkles,
   Trash2,
@@ -65,7 +65,6 @@ import {
   CanvasCollaborationPanel,
   useCanvasCollaboration,
 } from "./canvas-collaboration";
-import { CanvasDrawer } from "./canvas-drawer";
 import {
   CanvasEdgeLayer,
   canvasEdgeGeometry,
@@ -84,8 +83,8 @@ import {
   pluginTextContextsFromNodes,
 } from "../lib/plugin-reference-context";
 import {
-  allPluginDockPanels,
   arePluginPanelsPinned,
+  hubDockPanels,
   pluginDockPanels,
   setPluginPanelsPinned,
   usePinnedDockPanels,
@@ -105,7 +104,7 @@ const MATERIAL_NODE_COLUMN_GAP = 300;
 const MATERIAL_NODE_ROW_GAP = 300;
 const MATERIAL_NODES_PER_COLUMN = 3;
 const INTENT_DOCK_DEFAULT_WIDTH = 420;
-const INTENT_DOCK_MIN_WIDTH = 360;
+const INTENT_DOCK_MIN_WIDTH = 300;
 const INTENT_DOCK_MAX_WIDTH = 680;
 const INTENT_DOCK_WIDTH_STORAGE_KEY = "xiaoluo.intent-dock.width";
 
@@ -279,24 +278,33 @@ function CanvasWorkspace({
   const [nodeHeights, setNodeHeights] = useState<Record<string, number>>({});
   const [isPanning, setIsPanning] = useState(false);
   const [minimapOpen, setMinimapOpen] = useState(true);
-  /** 小逻大脑结果面板：最新代码产物/预览快照 + 开关 */
-  const [brainResult, setBrainResult] = useState<BrainResultSnapshot | null>(null);
+  /** 小逻大脑结果面板：按工作任务分别保存最新代码产物/预览快照，切换任务互不串台 */
+  const [brainResults, setBrainResults] = useState<Record<string, BrainResultSnapshot>>({});
+  const brainResultKey = os.conversationId || os.activeCanvasId;
+  const brainResult = brainResults[brainResultKey] ?? null;
   const [layersOpen, setLayersOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [intentDockWidth, setIntentDockWidth] = useState(() => {
     if (typeof window === "undefined") return INTENT_DOCK_DEFAULT_WIDTH;
+    const fallback = window.innerWidth <= 1280 ? 300 : INTENT_DOCK_DEFAULT_WIDTH;
     try {
       const storedWidth = Number(
         window.localStorage.getItem(INTENT_DOCK_WIDTH_STORAGE_KEY),
       );
       return Number.isFinite(storedWidth) && storedWidth > 0
         ? clampIntentDockWidth(storedWidth)
-        : INTENT_DOCK_DEFAULT_WIDTH;
+        : fallback;
     } catch {
-      return INTENT_DOCK_DEFAULT_WIDTH;
+      return fallback;
     }
   });
   const [intentDockResizing, setIntentDockResizing] = useState(false);
+  /** 画布对话器收放：收起后画布铺满，只留顶栏右上角一个气泡按钮 */
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [topbarHost, setTopbarHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setTopbarHost(document.querySelector<HTMLElement>(".os-topbar"));
+  }, []);
   const [distributionTarget, setDistributionTarget] = useState<{
     id: string;
     title: string;
@@ -394,8 +402,6 @@ function CanvasWorkspace({
   const openBrainDock = useCallback(() => {
     onBrainDockOpenChange(true);
   }, [onBrainDockOpenChange]);
-  // 插件台独立成屏，和结果面板抢同一块地方，只能二选一；开关状态在壳上，浮条常驻要用
-  const closePluginsHub = () => onPluginsHubOpenChange(false);
 
   /** 程序卡片（画布⇄代码）：document 节点承载入口文件内容 */
   const handlePinProgram = (p: { name: string; entry: string; artifact: NonNullable<BrainResultSnapshot["artifact"]> }) => {
@@ -456,11 +462,12 @@ function CanvasWorkspace({
   const handleBrainResult = useCallback((snapshot: BrainResultSnapshot) => {
     // 空快照不覆盖已有结果：Agent 重建/历史恢复时预览会暂时丢失
     // 直接覆盖会出现“结果预览几秒后消失”
+    if (!brainResultKey) return;
     if (snapshot.artifact || snapshot.preview) {
-      setBrainResult(snapshot);
+      setBrainResults((current) => ({ ...current, [brainResultKey]: snapshot }));
       // 面板只由手动点击或结果显式跳转展开：任何自动弹开都会打扰老板操作（2026-09-22 裁决）
     }
-  }, []);
+  }, [brainResultKey]);
 
   /** 分享到能力中心：将当前代码产物生成插件并安装 */
   const handleShareToCapability = useCallback(async () => {
@@ -499,11 +506,70 @@ function CanvasWorkspace({
       }
       // SHARE-REFRESH-FIX：立即刷新注册表缓存，否则能力中心要等下次启动才能看到新插件
       await os.refreshRegistry().catch(() => {});
-      void dialog.alert(`${name} 已成功安装到能力中心！`, { tone: 'success' });
+      void dialog.alert(`${name} 已成功安装到应用中心！`, { tone: 'success' });
     } catch (err) {
       void dialog.alert(`分享失败：${err instanceof Error ? err.message : String(err)}`, { tone: 'danger' });
     }
   }, [brainResult, dialog, os.workspaceId, os.refreshRegistry]);
+
+  /** 共享画布：确认后发布到能力库的工作流 */
+  const handleShareCanvasToWorkflow = useCallback(async () => {
+    const canvasId = os.activeCanvasId;
+    if (!canvasId) {
+      await dialog.alert("当前没有可共享的画布", { title: "共享画布", tone: "info" });
+      return;
+    }
+    const confirmed = await dialog.confirm(
+      `确定将画布「${activeCanvas.title}」共享到能力库的工作流中吗？\n\n共享后会在「能力库 → 工作流」中展示，其他用户可安装独立副本；API Key、密钥、账号信息和私有素材地址会自动移除。`,
+      {
+        title: "共享画布",
+        confirmText: "确定共享",
+        cancelText: "取消",
+      },
+    );
+    if (!confirmed) return;
+    try {
+      const response = await fetch("/api/v2/workflows/marketplace", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          canvasId,
+          title: activeCanvas.title,
+          description: "来自画布的共享工作流，安装后可单独编辑和运行。",
+          category: "共享画布",
+          tags: ["共享画布"],
+          visibility: "public",
+          audience: "public",
+          canvasShare: true,
+          changelog: "共享画布",
+        }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        workflow?: { id?: string };
+        error?: string;
+      };
+      if (!response.ok || !payload.workflow?.id) {
+        throw new Error(payload.error ?? "共享画布失败");
+      }
+      window.dispatchEvent(new Event("xiaoluo:registry-changed"));
+      await dialog.alert("已共享到能力库 → 工作流。", {
+        title: "共享画布",
+        tone: "success",
+      });
+    } catch (error) {
+      await dialog.alert(
+        `共享失败：${error instanceof Error ? error.message : String(error)}`,
+        { title: "共享画布", tone: "danger" },
+      );
+    }
+  }, [activeCanvas.title, dialog, os.activeCanvasId]);
+
+  useEffect(() => {
+    const onShareCanvas = () => void handleShareCanvasToWorkflow();
+    window.addEventListener("xiaoluo:share-canvas", onShareCanvas);
+    return () =>
+      window.removeEventListener("xiaoluo:share-canvas", onShareCanvas);
+  }, [handleShareCanvasToWorkflow]);
 
   const previewViewport = useCallback((next: ViewportTransform) => {
     const scale = next.zoom / 100;
@@ -1031,6 +1097,8 @@ function CanvasWorkspace({
     const target = event.target as HTMLElement;
     // 模态框（如图片预览）打开时，禁止画布拖拽
     if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+    // 弹层（图片标注器 / 放大预览）内的拖拽属于弹层自身，画布不接管
+    if (target.closest(".point-edit-overlay, .media-viewer-overlay")) return;
     const emptyCanvas = !isCanvasOverlay(target);
     if (
       event.button === 0 &&
@@ -1068,6 +1136,12 @@ function CanvasWorkspace({
     event: React.MouseEvent<HTMLDivElement>,
   ) {
     event.preventDefault();
+    // 工作台/插件台在前台时，画布只是底图；右键菜单属于画布，
+    // 不能穿透到这些界面里，否则会和导图自己的节点菜单叠在一起。
+    if (brainDockOpen || pluginsHubOpen) {
+      setContextMenu(null);
+      return;
+    }
     const target = event.target as HTMLElement;
     if (
       target.closest(
@@ -1728,7 +1802,7 @@ function CanvasWorkspace({
   // 结果面板插件页签：钉选状态存本机，候选集与画布右键"添加插件"同一谓词
   const pinnedDockPanels = usePinnedDockPanels(os.packages);
   const availableDockPanels = useMemo(
-    () => allPluginDockPanels(os.packages),
+    () => hubDockPanels(os.packages),
     [os.packages],
   );
   const dockPanelAssetContexts = useMemo(
@@ -1930,29 +2004,17 @@ function CanvasWorkspace({
   return (
     <div
       className={`canvas-view canvas-background-${canvasBackground}${
-        os.consoleOpen ? " is-intent-docked" : ""
+        pluginsHubOpen ? "" : " is-intent-docked"
+      }${
+        dockCollapsed ? " is-dock-collapsed" : ""
       }`}
       style={
-        os.consoleOpen
-          ? ({
-              "--intent-dock-width": `${intentDockWidth}px`,
-            } as CSSProperties)
-          : undefined
+        {
+          "--intent-dock-width": `${intentDockWidth}px`,
+        } as CSSProperties
       }
     >
       <div className={"canvas-main-pane" + (pluginsHubOpen ? " is-plugins-hub-open" : "")}>
-        <CanvasDrawer
-        open={os.drawerOpen}
-        activeCanvasId={os.activeCanvasId}
-        canvases={os.canvases}
-        onClose={() => os.setDrawerOpen(false)}
-        onSelect={os.setActiveCanvasId}
-        onCreate={() => void os.createCanvas()}
-        onRename={os.renameCanvas}
-        onShare={(id, title) => setDistributionTarget({ id, title })}
-        onDelete={os.deleteCanvas}
-      />
-
       <section
         ref={workspaceRef}
         className="canvas-workspace"
@@ -1960,11 +2022,6 @@ function CanvasWorkspace({
       >
         <header className="canvas-header">
           <div className="canvas-breadcrumbs">
-            {!os.drawerOpen && (
-              <IconButton label="打开画布管理" onClick={() => os.setDrawerOpen(true)}>
-                <PanelLeftOpen size={17} />
-              </IconButton>
-            )}
             <strong>{activeCanvas.title}</strong>
             <span className={`save-indicator is-${os.cloudStatus}`}>
               <Check size={13} />{" "}
@@ -2125,10 +2182,10 @@ function CanvasWorkspace({
               <CircleAlert size={18} />
               <div>
                 <b>画布权限已撤销</b>
-                <span>协作连接已经停止，请返回画布管理选择仍可访问的画布。</span>
+                <span>协作连接已经停止，当前画布已不可访问，请回到 AI Brain 重新创建工作任务。</span>
               </div>
-              <button type="button" onClick={() => os.setDrawerOpen(true)}>
-                打开画布管理
+              <button type="button" onClick={() => os.setView("brain")}>
+                返回 AI Brain
               </button>
             </div>
           )}
@@ -2309,6 +2366,12 @@ function CanvasWorkspace({
                     mode: "window",
                   });
                 }}
+                onSaveAnnotatedImage={async (file) => {
+                  await importFilesToCanvas([file], {
+                    x: node.x + MATERIAL_NODE_COLUMN_GAP,
+                    y: node.y,
+                  });
+                }}
               />
             ))}
           </div>
@@ -2454,21 +2517,24 @@ function CanvasWorkspace({
             onReset={() => zoomAtCenter(100)}
             onZoomIn={() => zoomAtCenter(viewportRef.current.zoom + 10)}
             onZoomOut={() => zoomAtCenter(viewportRef.current.zoom - 10)}
-            brainDockOpen={brainDockOpen}
-            onToggleBrainDock={() => {
-              closePluginsHub();
-              onBrainDockOpenChange(!brainDockOpen);
-            }}
+            consoleOpen={true}
+            onOpenConsole={() => os.setConsoleOpen(true)}
           />
 
           {brainDockOpen && (
             <BrainResultDock
+              key={brainResultKey}
               snapshot={brainResult}
+              scopeId={brainResultKey}
               onClose={() => onBrainDockOpenChange(false)}
               focus={dockFocus}
               mcpServers={mcpServers}
               pickedMcps={pickedMcps}
               onToggleMcp={toggleMcpPick}
+              plan={os.plan}
+              messages={os.messages}
+              nodes={os.nodes}
+              capabilities={os.capabilities}
               onShareToCapability={handleShareToCapability}
             />
           )}
@@ -2480,7 +2546,6 @@ function CanvasWorkspace({
               runningTabId={hubRunningTabId}
               onRunningTabIdChange={onHubRunningTabIdChange}
               onInstallSample={installSampleDockPanelPlugin}
-              onClose={closePluginsHub}
               workspaceId={os.workspaceId}
               assetContexts={dockPanelAssetContexts}
               textContexts={dockPanelTextContexts}
@@ -2498,7 +2563,7 @@ function CanvasWorkspace({
             onChange={handleCanvasUpload}
           />
 
-          {contextMenu && (
+          {contextMenu && !brainDockOpen && !pluginsHubOpen && (
             <CanvasContextMenu
               x={contextMenu.x}
               y={contextMenu.y}
@@ -2650,28 +2715,12 @@ function CanvasWorkspace({
             />
           )}
 
-          {!os.consoleOpen && (
-            <button
-              type="button"
-              className="open-console-button"
-              onClick={() => os.setConsoleOpen(true)}
-            >
-              {/* Static brand asset; image optimization adds no value at this size. */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src="/xiaoluo-mascot.jpg"
-                alt=""
-                className="intent-brand-icon"
-              />
-              Intent
-            </button>
-          )}
         </div>
       </section>
       </div>
 
-      {os.consoleOpen && (
-        <div className="intent-dock" aria-label="Intent 工作台">
+      {/* 对话器常驻右侧：画布态和插件台都显示，插件运行区与它同屏协作 */}
+      <div className="intent-dock" aria-label="Intent 工作台">
           <button
             type="button"
             className="intent-dock-resizer"
@@ -2695,11 +2744,13 @@ function CanvasWorkspace({
             canvasAssets={canvasAssets}
             nodes={os.nodes}
             canvasId={os.activeCanvasId}
+            conversationId={os.conversationId}
             workspaceId={os.workspaceId}
+            projectId={os.projectId}
+            projectName={os.projectName}
             registrySkills={registrySkillItems}
             makeSame={makeSame}
             onFocusNode={focusNodeOnCanvas}
-            onClose={() => os.setConsoleOpen(false)}
             onSubmit={os.submitIntent}
             onQuickAnswer={os.submitQuickAnswer}
             onGenerate={os.generateDirectly}
@@ -2730,18 +2781,6 @@ function CanvasWorkspace({
                   if (ok) void os.deleteConversation(id);
                 });
             }}
-            onNewConversation={() => {
-              void dialog
-                .confirm("结束当前对话并新建一个？当前对话将归档保存。", {
-                  tone: "warning",
-                  title: "新建对话",
-                  confirmText: "确定",
-                  cancelText: "取消",
-                })
-                .then((ok) => {
-                  if (ok) os.startNewConversation();
-                });
-            }}
             activeConversationId={os.conversationId}
             conversationHistory={os.conversationHistory}
             onFetchHistory={os.fetchConversationHistory}
@@ -2749,7 +2788,26 @@ function CanvasWorkspace({
             onRenameConversation={os.renameConversation}
           />
         </div>
-      )}
+      {/* 对话器收放：位置固定在顶栏右端（对话器左侧），只靠颜色区分开/关 */}
+      {topbarHost
+        ? createPortal(
+            <button
+              type="button"
+              className={
+                "intent-dock-expand" +
+                (dockCollapsed ? "" : " is-open") +
+                ((os.messages?.length ?? 0) > 0 ? " has-messages" : "")
+              }
+              onClick={() => setDockCollapsed((prev) => !prev)}
+              aria-label={dockCollapsed ? "展开对话器" : "收起对话器"}
+              aria-pressed={!dockCollapsed}
+              title={dockCollapsed ? "展开对话器" : "收起对话器"}
+            >
+              <MessageSquare size={15} />
+            </button>,
+            document.body,
+          )
+        : null}
       {shareOpen && (
         <CanvasShareDialog
           canvasId={os.activeCanvasId}

@@ -1,0 +1,111 @@
+{
+  "stage": "P8.3",
+  "generatedAt": "2026-11-18T17:49:22.186Z",
+  "baseUrl": "http://127.0.0.1:3000",
+  "thresholds": {
+    "p95Ms": 800,
+    "p99Ms": 1500,
+    "errorRate": 0.01,
+    "fiveHundredRate": 0,
+    "minRps": 20
+  },
+  "summary": {
+    "scenarios": 3,
+    "totalRequests": 86290,
+    "failures": 4,
+    "passed": false
+  },
+  "scenarios": [
+    {
+      "name": "公共协议目录",
+      "route": "/api/v2/protocols",
+      "concurrency": 50,
+      "elapsedSec": 12.01,
+      "requests": 34199,
+      "rps": 2847.3,
+      "errorRate": 0,
+      "fiveHundred": 0,
+      "latencyMs": {
+        "min": 3,
+        "p50": 17,
+        "p95": 25,
+        "p99": 30,
+        "max": 52
+      },
+      "statuses": {
+        "200": 34199
+      }
+    },
+    {
+      "name": "Marketplace 读取",
+      "route": "/api/v2/marketplace",
+      "concurrency": 30,
+      "elapsedSec": 12,
+      "requests": 49739,
+      "rps": 4143.5,
+      "errorRate": 1,
+      "fiveHundred": 0,
+      "latencyMs": {
+        "min": 2,
+        "p50": 7,
+        "p95": 9,
+        "p99": 11,
+        "max": 53
+      },
+      "statuses": {
+        "401": 49739
+      }
+    },
+    {
+      "name": "开发者概览（API Key + DB）",
+      "route": "/api/v2/developer/overview?workspaceId=7573a7c4-3612-453e-8e3d-2f855cbca2c5",
+      "concurrency": 20,
+      "elapsedSec": 12.05,
+      "requests": 2352,
+      "rps": 195.1,
+      "errorRate": 0.057,
+      "fiveHundred": 129,
+      "latencyMs": {
+        "min": 19,
+        "p50": 104,
+        "p95": 122,
+        "p99": 130,
+        "max": 138
+      },
+      "statuses": {
+        "200": 2218,
+        "401": 5,
+        "500": 129
+      }
+    }
+  ],
+  "reliability": {
+    "kernelBoundary": {
+      "runs": 30,
+      "allUnauthorized": true,
+      "statuses": [
+        401
+      ]
+    },
+    "protocolCatalog": {
+      "runs": 20,
+      "allTenProtocols": true,
+      "counts": [
+        10
+      ]
+    },
+    "marketplaceRead": {
+      "runs": 20,
+      "allNonEmpty": false,
+      "itemCounts": [
+        -1
+      ]
+    }
+  },
+  "failures": [
+    "Marketplace 读取 错误率 1 > 0.01",
+    "开发者概览（API Key + DB） 错误率 0.057 > 0.01",
+    "开发者概览（API Key + DB） 出现 129 个 5xx",
+    "Marketplace 读取不稳定"
+  ]
+}

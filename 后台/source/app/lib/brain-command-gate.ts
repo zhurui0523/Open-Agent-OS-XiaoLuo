@@ -18,7 +18,6 @@ import {
   brainWorkspaceRoot,
   checkForbiddenTargetsOf,
   checkPathFence,
-  classifyCommandRisk,
   decideCommandNetwork,
   runSandboxedCommand,
   startBrainService,
@@ -30,6 +29,7 @@ import {
   type StdinSessionInfo,
 } from "./brain-sandbox";
 import { decideApproval, resolveApprovalMode } from "../../shared/command-policy.mjs";
+import { addAlwaysAllowCommandRule, evaluateUserCommandPolicy } from "./exec-policy-store";
 
 export type CommandGateCode = "blocked" | "approval_required" | "network_blocked";
 
@@ -42,6 +42,8 @@ export interface CommandGateDenial {
   code: CommandGateCode;
   error: string;
   reasons: string[];
+  /** ExecPolicy 命中的规则 id（可解释审批依据） */
+  matchedRules?: string[];
   /** 宿主据此回 HTTP 状态码；Node 侧只用来判是不是「老板没批」 */
   status: number;
 }
@@ -60,8 +62,12 @@ export async function gateCommand(opts: {
   text: string;
   approved: boolean;
   withNetwork: boolean;
+  /** 实际执行目录（路径规则按它匹配；缺省用用户工作区根） */
+  cwd?: string;
   /** 审批档位（never / on-request / unless-trusted / granular）；缺省读 XIAOLUO_APPROVAL_MODE */
   approvalMode?: string;
+  /** 老板本次审批选择「始终允许」：把这条完整命令持久化为精确放行规则 */
+  remember?: boolean;
 }): Promise<CommandGateOutcome> {
   const approvalMode = resolveApprovalMode(opts.approvalMode ?? approvalModeFromEnv());
   const forbidden = checkForbiddenTargetsOf(opts.text);
@@ -76,8 +82,14 @@ export async function gateCommand(opts: {
       },
     };
   }
-  const risk = classifyCommandRisk(opts.text);
-  const verdict = decideApproval(risk, approvalMode) as { action: "allow" | "ask" | "deny" };
+  // ExecPolicy：用户声明式规则优先匹配，未命中回退内置风险分级；命中规则在 reasons 里可解释
+  const policyCwd = opts.cwd?.trim() || brainWorkspaceRoot(opts.userId);
+  const policy = await evaluateUserCommandPolicy(opts.userId, opts.text, { cwd: policyCwd });
+  const risk = { level: policy.level, reasons: policy.reasons };
+  const matchedRules = policy.matchedRules;
+  const verdict = decideApproval(risk, approvalMode, { trusted: policy.policyAction === "allow" }) as {
+    action: "allow" | "ask" | "deny";
+  };
   if (verdict.action === "deny") {
     return {
       ok: false,
@@ -85,6 +97,7 @@ export async function gateCommand(opts: {
         code: "blocked",
         error: "命令被安全策略拦截（" + risk.reasons.join("、") + "），请改用工作区内可恢复的做法。",
         reasons: risk.reasons,
+        ...(matchedRules.length ? { matchedRules } : {}),
         status: 403,
       },
     };
@@ -92,11 +105,22 @@ export async function gateCommand(opts: {
   if (verdict.action === "ask" && !opts.approved) {
     return {
       ok: false,
-      denial: { code: "approval_required", error: "该命令需要老板批准后才能执行", reasons: risk.reasons, status: 403 },
+      denial: {
+        code: "approval_required",
+        error: "该命令需要老板批准后才能执行",
+        reasons: risk.reasons,
+        ...(matchedRules.length ? { matchedRules } : {}),
+        status: 403,
+      },
     };
   }
+  if (opts.remember && opts.approved) {
+    await addAlwaysAllowCommandRule(opts.userId, opts.text).catch(() => null);
+  }
   if (!opts.withNetwork) return { ok: true };
-  const network = await decideCommandNetwork(opts.userId, opts.text, opts.approved);
+  // 规则显式放行的命令，本次外联视为已批准；元数据地址等网络硬拒绝仍会拦截
+  const networkApproved = opts.approved || policy.policyAction === "allow";
+  const network = await decideCommandNetwork(opts.userId, opts.text, networkApproved);
   if (network.level === "deny") {
     return {
       ok: false,
@@ -168,13 +192,22 @@ export interface GatedCommandRequest {
   approved: boolean;
   cwd?: string;
   timeoutMs?: number;
+  /** 老板选择「始终允许」：本次批准后持久化这条完整命令的精确放行规则 */
+  remember?: boolean;
 }
 
 export type GatedCommandResult = { ok: true; data: SandboxCommandResult } | { ok: false; denial: CommandGateDenial };
 
 /** 一次性命令：三道门 + 执行，宿主拿到的要么是结果要么是拒绝理由 */
 export async function runGatedCommand(req: GatedCommandRequest): Promise<GatedCommandResult> {
-  const gated = await gateCommand({ userId: req.userId, text: req.command, approved: req.approved, withNetwork: true });
+  const gated = await gateCommand({
+    userId: req.userId,
+    text: req.command,
+    approved: req.approved,
+    withNetwork: true,
+    cwd: req.cwd,
+    remember: req.remember,
+  });
   if (!gated.ok) return { ok: false, denial: gated.denial };
   const fence = fenceDenial(req.userId, req.command, req.approved);
   if (fence) return { ok: false, denial: fence };
@@ -192,7 +225,14 @@ export type GatedSessionResult = { ok: true; data: StdinSessionInfo } | { ok: fa
 export async function openGatedSession(
   req: GatedCommandRequest & { ttlMs?: number; pty?: boolean },
 ): Promise<GatedSessionResult> {
-  const gated = await gateCommand({ userId: req.userId, text: req.command, approved: req.approved, withNetwork: true });
+  const gated = await gateCommand({
+    userId: req.userId,
+    text: req.command,
+    approved: req.approved,
+    withNetwork: true,
+    cwd: req.cwd,
+    remember: req.remember,
+  });
   if (!gated.ok) return { ok: false, denial: gated.denial };
   const fence = fenceDenial(req.userId, req.command, req.approved);
   if (fence) return { ok: false, denial: fence };
@@ -233,7 +273,14 @@ export type GatedServiceResult = { ok: true; data: ServiceInfo } | { ok: false; 
  * start_service 从前只在路由里判风险分级，路径围栏和网络策略都没走。
  */
 export async function startGatedService(req: GatedCommandRequest & { ttlMs?: number }): Promise<GatedServiceResult> {
-  const gated = await gateCommand({ userId: req.userId, text: req.command, approved: req.approved, withNetwork: true });
+  const gated = await gateCommand({
+    userId: req.userId,
+    text: req.command,
+    approved: req.approved,
+    withNetwork: true,
+    cwd: req.cwd,
+    remember: req.remember,
+  });
   if (!gated.ok) return { ok: false, denial: gated.denial };
   const fence = fenceDenial(req.userId, req.command, req.approved);
   if (fence) return { ok: false, denial: fence };

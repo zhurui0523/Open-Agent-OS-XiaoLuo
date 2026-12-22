@@ -47,7 +47,12 @@ function parseModalities(row: ModelRow) {
 }
 
 function isCompatible(row: ModelRow, kind: NodeKind) {
-  return row.enabled && parseModalities(row).includes(kind);
+  const modalities = parseModalities(row);
+  return (
+    row.enabled &&
+    (modalities.includes(kind) ||
+      (kind === "document" && modalities.includes("text")))
+  );
 }
 
 function isAccessible(row: ModelRow, context: ModelRoutingContext) {

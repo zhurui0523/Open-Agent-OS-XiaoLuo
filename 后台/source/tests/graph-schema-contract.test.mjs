@@ -282,7 +282,7 @@ test("ships scalable canvas, asset management, sharing, and async task controls"
   assert.match(tasks, /window\.setInterval\(refresh, 4_000\)/);
   assert.match(tasks, /task-center-backdrop/);
   assert.match(tasks, /role="dialog"/);
-  assert.match(tasks, /aria-modal="true"/);
+  assert.match(tasks, /aria-modal=\{inline \? undefined : true\}/);
   assert.match(tasks, /event\.key === "Escape"/);
   assert.match(tasks, /异步视频和工作流在关闭页面后继续运行/);
   assert.match(share, /tokenHash/);

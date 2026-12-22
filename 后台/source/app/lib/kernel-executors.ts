@@ -30,7 +30,13 @@ import {
 import { resolveSecret } from "./secret-vault";
 import { packageSignaturesRequired } from "./server-runtime-config";
 import { roleForNode } from "./node-role";
+import { resolveRebuildResultDestination } from "./rebuild-result-routing";
 import { modelResponseAssetUrl, modelResponseText } from "./model-response";
+import {
+  docApiRequestBody,
+  docApiSpecFromUiSchema,
+  type DocApiSpec,
+} from "./doc-api-import";
 import { parseModelInputConstraints } from "./model-input-constraints";
 import { externalAssetAccessUrl, getFileBucket, storeAsset } from "./asset-kernel";
 import { artifactFormat, artifactName } from "./artifact-format";
@@ -41,6 +47,47 @@ import {
   submitIsolatedExecution,
   type IsolatedRuntime,
 } from "./isolated-worker";
+import {
+  ModelExecutionError,
+  assertRunningHubBusinessSuccess,
+  openAIChatContent,
+  openAIResponsesInput,
+  runningHubImageSize,
+  asyncDescriptor,
+  isRunningHubProtocol,
+  isRunningHubVideoProtocol,
+  isRunningHubImageProtocol,
+  isRunningHubAudioProtocol,
+  runningHubQueryEndpoint,
+  normalizeRunningHubEndpoint,
+  modelInputAssetReferences,
+  onlyImageReferences,
+  runningHubMultimodalReferences,
+  runningHubVideoBody,
+  runningHubImageEditBody,
+  runningHubUsesPixelSize,
+  runningHubTextToImageEndpoint,
+  runningHubAsyncDescriptor,
+  docApiAsyncDescriptor,
+  runningHubMinimaxH3Body,
+  runningHubSeedanceBody,
+  runningHubMuseVideoEconomyBody,
+  runningHubWan3PrimeBody,
+  runningHubSparkVideoMultimodalBody,
+  runningHubSunoBody,
+  geminiInputParts,
+  stringField,
+  numberField,
+  type AsyncJobDescriptor,
+} from "./kernel-model-payloads";
+
+export {
+  ModelExecutionError,
+  assertRunningHubBusinessSuccess,
+  openAIChatContent,
+  runningHubImageSize,
+  type AsyncJobDescriptor,
+} from "./kernel-model-payloads";
 
 type ModelRow = typeof modelConnections.$inferSelect;
 type PackageRow = typeof packages.$inferSelect;
@@ -61,31 +108,6 @@ export interface ExecutorResult {
   result: string;
   output: KernelNodeOutput;
   asyncJob?: AsyncJobDescriptor;
-}
-
-export interface AsyncJobDescriptor {
-  externalJobId: string;
-  pollUrl: string;
-  cancelUrl?: string;
-  providerStatus: string;
-  progress: number;
-}
-
-export class ModelExecutionError extends Error {
-  status: number;
-  retryAfterMs: number | null;
-  code: string;
-
-  constructor(
-    message: string,
-    options: { status: number; retryAfterMs?: number | null; code?: string },
-  ) {
-    super(message);
-    this.name = "ModelExecutionError";
-    this.status = options.status;
-    this.retryAfterMs = options.retryAfterMs ?? null;
-    this.code = options.code ?? `HTTP_${options.status}`;
-  }
 }
 
 export interface ModelExecutionContext {
@@ -691,637 +713,6 @@ function normalizeRemoteOutput(
   };
 }
 
-function stringField(record: Record<string, unknown>, keys: string[]) {
-  for (const key of keys) {
-    if (typeof record[key] === "string" && record[key]) {
-      return String(record[key]);
-    }
-  }
-  return undefined;
-}
-
-function numberField(record: Record<string, unknown>, keys: string[]) {
-  for (const key of keys) {
-    const value = Number(record[key]);
-    if (Number.isFinite(value)) return Math.max(0, Math.min(100, value));
-  }
-  return undefined;
-}
-
-export function assertRunningHubBusinessSuccess(payload: unknown) {
-  if (!payload || typeof payload !== "object") return;
-  const record = payload as Record<string, unknown>;
-  const nested =
-    record.data && typeof record.data === "object"
-      ? (record.data as Record<string, unknown>)
-      : record;
-  const errorCode = stringField(nested, ["errorCode", "error_code", "code"]);
-  const errorMessage = stringField(nested, [
-    "errorMessage",
-    "error_message",
-    "message",
-  ]);
-  const providerStatus = (
-    stringField(nested, ["status", "state"]) ?? ""
-  ).toLowerCase();
-  const failedStatus = [
-    "failed",
-    "failure",
-    "error",
-    "canceled",
-    "cancelled",
-  ].includes(providerStatus);
-  const failedCode = Boolean(errorCode && errorCode !== "0");
-  if (!failedStatus && !failedCode) return;
-  const credentialRejected = /APIKEY_USER_NOT_FOUND|APIKEY_NOT_FOUND|APIKEY_INVALID|AUTHENTICATION/i.test(
-    (errorCode || "") + " " + (errorMessage || ""),
-  );
-  const failureMessage = credentialRejected
-    ? "RunningHub API Key 无效或不存在（" + (errorMessage || errorCode) + "）：请在模型连接中检查密钥是否填写正确，标准模型 API 仅支持企业级-共享 API Key"
-    : errorMessage || `RunningHub 任务失败${errorCode ? `（${errorCode}）` : ""}`;
-  throw new ModelExecutionError(
-    failureMessage,
-    {
-      status: 502,
-      code: errorCode ? `RUNNINGHUB_${errorCode}` : "RUNNINGHUB_TASK_FAILED",
-    },
-  );
-}
-
-function asyncDescriptor(
-  payload: unknown,
-  baseUrl: string,
-): AsyncJobDescriptor | undefined {
-  if (!payload || typeof payload !== "object") return undefined;
-  const record = payload as Record<string, unknown>;
-  const nested =
-    record.data && typeof record.data === "object"
-      ? (record.data as Record<string, unknown>)
-      : record;
-  const externalJobId = stringField(nested, [
-    "job_id",
-    "jobId",
-    "task_id",
-    "taskId",
-    "id",
-  ]);
-  if (!externalJobId) return undefined;
-  const providerStatus = (
-    stringField(nested, ["status", "state"]) ?? "submitted"
-  ).toLowerCase();
-  if (["succeeded", "success", "completed", "done"].includes(providerStatus)) {
-    return undefined;
-  }
-  const base = baseUrl.replace(/\/+$/, "");
-  const pollUrl =
-    stringField(nested, ["poll_url", "pollUrl", "status_url", "statusUrl"]) ??
-    `${base}/${encodeURIComponent(externalJobId)}`;
-  const cancelUrl =
-    stringField(nested, ["cancel_url", "cancelUrl"]) ?? pollUrl;
-  validateExternalEndpoint(pollUrl);
-  validateExternalEndpoint(cancelUrl);
-  return {
-    externalJobId,
-    pollUrl,
-    cancelUrl,
-    providerStatus,
-    progress: numberField(nested, ["progress", "percent"]) ?? 5,
-  };
-}
-
-function isRunningHubVideoProtocol(protocol: ModelRow["protocol"]) {
-  return (
-    protocol === "runninghub-sparkvideo-mini-multimodal" ||
-    protocol === "runninghub-sparkvideo-multimodal" ||
-    protocol === "runninghub-minimax-h3" ||
-    protocol === "runninghub-seedance" ||
-    protocol === "runninghub-muse-video-economy" ||
-    protocol === "runninghub-wan-3-prime"
-  );
-}
-
-function isRunningHubImageProtocol(protocol: ModelRow["protocol"]) {
-  return (
-    protocol === "runninghub-rh-image-2" ||
-    protocol === "runninghub-nano-banana-2"
-  );
-}
-
-function isRunningHubAudioProtocol(protocol: ModelRow["protocol"]) {
-  return protocol === "runninghub-suno-v5";
-}
-
-function isRunningHubProtocol(protocol: ModelRow["protocol"]) {
-  return (
-    isRunningHubVideoProtocol(protocol) ||
-    isRunningHubImageProtocol(protocol) ||
-    isRunningHubAudioProtocol(protocol)
-  );
-}
-
-function runningHubQueryEndpoint(protocol: ModelRow["protocol"]) {
-  // muse-video、wan 这类挂在 .ai 域名下的标准模型，查询也要走 .ai
-  return isRunningHubImageProtocol(protocol) ||
-    isRunningHubAudioProtocol(protocol) ||
-    protocol === "runninghub-muse-video-economy" ||
-    protocol === "runninghub-wan-3-prime"
-    ? "https://www.runninghub.ai/openapi/v2/query"
-    : "https://www.runninghub.cn/openapi/v2/query";
-}
-
-// RunningHub 的密钥只在 /openapi/v2/ 前缀下参与鉴权，漏掉这段前缀会被网页侧统一回 401，
-// 看起来像密钥失效（2026-11-03 RH-banana-2.1 实证：同一把 Key 补齐前缀后立刻 200）。
-// 连接地址由用户手填，执行侧统一补齐并折叠重复斜杠。
-function normalizeRunningHubEndpoint(baseUrl: string) {
-  const url = new URL(baseUrl);
-  if (!url.hostname.toLowerCase().includes("runninghub")) return baseUrl;
-  const pathname = url.pathname.replace(/\/{2,}/g, "/");
-  url.pathname = pathname.startsWith("/openapi/")
-    ? pathname
-    : `/openapi/v2/${pathname.replace(/^\/|\/$/g, "")}`;
-  return url.toString();
-}
-
-function booleanParameter(value: unknown, fallback: boolean) {
-  if (typeof value === "boolean") return value;
-  if (value === "true") return true;
-  if (value === "false") return false;
-  return fallback;
-}
-
-function stringParameter(value: unknown, fallback: string) {
-  return typeof value === "string" && value ? value : fallback;
-}
-
-function stringListParameter(value: unknown) {
-  return Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string" && Boolean(item))
-    : [];
-}
-
-type ModelInputAssetReference = {
-  kind: "image" | "video" | "audio" | "document";
-  url: string;
-};
-
-function modelInputAssetReferences(
-  inputs: KernelUpstreamInput[],
-): ModelInputAssetReference[] {
-  const assetInputs = inputs.filter(
-    (input) =>
-      input.kind === "image" ||
-      input.kind === "video" ||
-      input.kind === "audio" ||
-      input.kind === "document",
-  );
-  const references = assetInputs.flatMap((input) => {
-    const url = modelResponseAssetUrl(input.output);
-    return url && input.kind
-      ? [{ kind: input.kind as ModelInputAssetReference["kind"], url }]
-      : [];
-  });
-  if (references.length !== assetInputs.length) {
-    throw new ModelExecutionError(
-      "部分参考素材尚未生成可用地址，请等待上游素材完成后重试",
-      { status: 400, code: "MODEL_INPUT_NOT_READY" },
-    );
-  }
-  return references;
-}
-
-function onlyImageReferences(
-  inputs: KernelUpstreamInput[],
-  formatLabel: string,
-) {
-  // 文档素材的文本已由 upstreamText 并入提示词，这里只校验并返回图片等二进制引用
-  assertDocumentTextReadable(inputs, formatLabel);
-  const references = modelInputAssetReferences(inputs);
-  const unsupported = references.find(
-    (reference) => reference.kind !== "image" && reference.kind !== "document",
-  );
-  if (unsupported) {
-    throw new ModelExecutionError(
-      `${formatLabel} 当前只支持图片与文档参考素材，不能提交${unsupported.kind}素材`,
-      { status: 400, code: "MODEL_INPUT_FORMAT_UNSUPPORTED" },
-    );
-  }
-  return references.filter((reference) => reference.kind === "image");
-}
-
-function openAIChatContent(prompt: string, inputs: KernelUpstreamInput[]) {
-  const references = onlyImageReferences(inputs, "OpenAI Chat");
-  if (!references.length) return prompt;
-  return [
-    { type: "text", text: prompt },
-    ...references.map((reference) => ({
-      type: "image_url",
-      image_url: { url: reference.url },
-    })),
-  ];
-}
-
-function openAIResponsesInput(prompt: string, inputs: KernelUpstreamInput[]) {
-  const references = onlyImageReferences(inputs, "OpenAI Responses");
-  if (!references.length) return prompt;
-  return [
-    {
-      role: "user",
-      content: [
-        { type: "input_text", text: prompt },
-        ...references.map((reference) => ({
-          type: "input_image",
-          image_url: reference.url,
-        })),
-      ],
-    },
-  ];
-}
-
-const defaultAssetMimeTypes: Record<ModelInputAssetReference["kind"], string> = {
-  image: "image/png",
-  video: "video/mp4",
-  audio: "audio/mpeg",
-  document: "application/octet-stream",
-};
-
-function geminiInputParts(prompt: string, inputs: KernelUpstreamInput[]) {
-  assertDocumentTextReadable(inputs, "Gemini");
-  const references = modelInputAssetReferences(inputs).filter(
-    (reference) => reference.kind !== "document",
-  );
-  return [
-    { text: prompt },
-    ...references.map((reference) => {
-      const inline = reference.url.match(
-        /^data:([^;,]+);base64,([a-z0-9+/=]+)$/i,
-      );
-      return inline
-        ? {
-            inlineData: {
-              mimeType: inline[1],
-              data: inline[2],
-            },
-          }
-        : {
-            fileData: {
-              mimeType: defaultAssetMimeTypes[reference.kind],
-              fileUri: reference.url,
-            },
-          };
-    }),
-  ];
-}
-
-function runningHubMultimodalReferences(
-  inputs: KernelUpstreamInput[],
-  modelParameters: Record<string, unknown>,
-  constraints: ModelInputConstraints,
-) {
-  const references = inputs.flatMap((input) => {
-    const url = modelResponseAssetUrl(input.output);
-    if (!url) return [];
-    const output =
-      input.output && typeof input.output === "object"
-        ? (input.output as Record<string, unknown>)
-        : undefined;
-    const kind =
-      input.kind ??
-      (typeof output?.type === "string" ? output.type : undefined);
-    return kind === "image" || kind === "video" || kind === "audio"
-      ? [{ kind, url }]
-      : [];
-  });
-  const labels = { image: "图片", video: "视频", audio: "音频" } as const;
-  const urlsFor = (kind: "image" | "video" | "audio") => {
-    const configured = stringListParameter(modelParameters[`${kind}Urls`]);
-    const connected = references
-      .filter((reference) => reference.kind === kind)
-      .map((reference) => reference.url);
-    const urls = [...new Set([...configured, ...connected])];
-    const limit = constraints.maxByType[kind];
-    if (urls.length > limit) {
-      throw new ModelExecutionError(
-        limit === 0
-          ? `当前模型不支持${labels[kind]}参考素材`
-          : `${labels[kind]}素材有 ${urls.length} 个，当前模型最多支持 ${limit} 个`,
-        { status: 400, code: "MODEL_INPUT_CONSTRAINT" },
-      );
-    }
-    return urls;
-  };
-  const result = {
-    imageUrls: urlsFor("image"),
-    videoUrls: urlsFor("video"),
-    audioUrls: urlsFor("audio"),
-  };
-  const total =
-    result.imageUrls.length + result.videoUrls.length + result.audioUrls.length;
-  if (total > constraints.maxTotal) {
-    throw new ModelExecutionError(
-      `输入素材共 ${total} 个，当前模型最多支持 ${constraints.maxTotal} 个`,
-      { status: 400, code: "MODEL_INPUT_CONSTRAINT" },
-    );
-  }
-  return result;
-}
-
-function runningHubMinimaxH3Body(
-  node: KernelNodeRequest,
-  inputs: KernelUpstreamInput[],
-  modelParameters: Record<string, unknown>,
-  prompt: string,
-  constraints: ModelInputConstraints,
-) {
-  if (node.kind !== "video") {
-    throw new Error("RunningHub MiniMax-H3 仅支持视频节点");
-  }
-
-  const references = runningHubMultimodalReferences(
-    inputs,
-    modelParameters,
-    constraints,
-  );
-
-  return {
-    prompt,
-    ...references,
-    resolution: "2K",
-    duration: stringParameter(modelParameters.duration, "5"),
-    ratio: stringParameter(modelParameters.ratio, "adaptive"),
-  };
-}
-
-function runningHubSparkVideoMultimodalBody(
-  node: KernelNodeRequest,
-  inputs: KernelUpstreamInput[],
-  modelParameters: Record<string, unknown>,
-  prompt: string,
-  constraints: ModelInputConstraints,
-) {
-  if (node.kind !== "video") {
-    throw new Error("RunningHub SparkVideo 多模态接口仅支持视频节点");
-  }
-  const conversionSlot = stringParameter(
-    modelParameters.conversionSlots,
-    "all",
-  );
-  return {
-    prompt,
-    resolution: stringParameter(modelParameters.resolution, "720p"),
-    duration: stringParameter(modelParameters.duration, "5"),
-    ...runningHubMultimodalReferences(inputs, modelParameters, constraints),
-    generateAudio: booleanParameter(modelParameters.generateAudio, true),
-    ratio: stringParameter(modelParameters.ratio, "adaptive"),
-    realPersonMode: booleanParameter(modelParameters.realPersonMode, true),
-    conversionSlots: [conversionSlot],
-    returnLastFrame: booleanParameter(modelParameters.returnLastFrame, false),
-    seed:
-      typeof modelParameters.seed === "number" &&
-      Number.isInteger(modelParameters.seed)
-        ? modelParameters.seed
-        : -1,
-  };
-}
-
-function runningHubSeedanceBody(
-  node: KernelNodeRequest,
-  inputs: KernelUpstreamInput[],
-  modelParameters: Record<string, unknown>,
-  prompt: string,
-  constraints: ModelInputConstraints,
-) {
-  if (node.kind !== "video") {
-    throw new Error("RunningHub Seedance 仅支持视频节点");
-  }
-  const conversionSlot = stringParameter(
-    modelParameters.conversionSlots,
-    "all",
-  );
-  return {
-    prompt,
-    resolution: stringParameter(modelParameters.resolution, "720p"),
-    duration: stringParameter(modelParameters.duration, "5"),
-    ...runningHubMultimodalReferences(inputs, modelParameters, constraints),
-    generateAudio: booleanParameter(modelParameters.generateAudio, true),
-    ratio: stringParameter(modelParameters.ratio, "adaptive"),
-    bitrateMode: stringParameter(modelParameters.bitrateMode, "standard"),
-    realPersonMode: booleanParameter(modelParameters.realPersonMode, true),
-    conversionSlots: [conversionSlot],
-    returnLastFrame: booleanParameter(modelParameters.returnLastFrame, false),
-    seed:
-      typeof modelParameters.seed === "number" &&
-      Number.isInteger(modelParameters.seed)
-        ? modelParameters.seed
-        : -1,
-  };
-}
-
-function runningHubMuseVideoEconomyBody(
-  node: KernelNodeRequest,
-  inputs: KernelUpstreamInput[],
-  modelParameters: Record<string, unknown>,
-  prompt: string,
-  constraints: ModelInputConstraints,
-) {
-  if (node.kind !== "video") {
-    throw new Error("RunningHub Meta Muse Video 经济版仅支持视频节点");
-  }
-  const { imageUrls } = runningHubMultimodalReferences(
-    inputs,
-    modelParameters,
-    constraints,
-  );
-  return {
-    prompt,
-    // 不传参考图即文生视频
-    ...(imageUrls.length ? { imageUrls } : {}),
-    aspectRatio: stringParameter(modelParameters.aspectRatio, "16:9"),
-    duration: stringParameter(modelParameters.duration, "10"),
-    resolution: stringParameter(modelParameters.resolution, "720p"),
-    nsfwCheck: booleanParameter(modelParameters.nsfwCheck, true),
-  };
-}
-
-// Wan 3.0 Prime 参考生视频：参考素材三类都能收（图≤10、视频≤5、音频≤5），
-// 字段名沿用文档自己的写法（aspectRatio / audio / promptExtend），画质是大写枚举
-function runningHubWan3PrimeBody(
-  node: KernelNodeRequest,
-  inputs: KernelUpstreamInput[],
-  modelParameters: Record<string, unknown>,
-  prompt: string,
-  constraints: ModelInputConstraints,
-) {
-  if (node.kind !== "video") {
-    throw new Error("RunningHub Wan 3.0 Prime 仅支持视频节点");
-  }
-  const seed = modelParameters.seed;
-  return {
-    prompt,
-    ...runningHubMultimodalReferences(inputs, modelParameters, constraints),
-    resolution: stringParameter(modelParameters.resolution, "1080P"),
-    aspectRatio: stringParameter(modelParameters.aspectRatio, "adaptive"),
-    duration: stringParameter(modelParameters.duration, "auto"),
-    audio: booleanParameter(modelParameters.audio, true),
-    promptExtend: booleanParameter(modelParameters.promptExtend, true),
-    watermark: booleanParameter(modelParameters.watermark, false),
-    // 文档只接受 0～2147483647，没有“随机”哨兵值，没填就干脆不传
-    ...(typeof seed === "number" &&
-    Number.isInteger(seed) &&
-    seed >= 0 &&
-    seed <= 2_147_483_647
-      ? { seed }
-      : {}),
-  };
-}
-
-function runningHubSunoBody(
-  node: KernelNodeRequest,
-  modelParameters: Record<string, unknown>,
-  prompt: string,
-) {
-  if (node.kind !== "audio") {
-    throw new Error("RunningHub Suno 仅支持音频节点");
-  }
-  if (!prompt.trim()) {
-    throw new ModelExecutionError(
-      "Suno 需要歌词作为提示词，请先在节点中输入完整歌词",
-      { status: 400, code: "MODEL_INPUT_MISSING" },
-    );
-  }
-  const tags = stringParameter(modelParameters.tags, "").trim();
-  if (!tags) {
-    throw new ModelExecutionError(
-      "Suno 需要在模型参数中填写风格标签（tags），例如：流行,民谣,女声",
-      { status: 400, code: "MODEL_INPUT_MISSING" },
-    );
-  }
-  return {
-    title: stringParameter(
-      modelParameters.title,
-      stringParameter(node.title, "未命名歌曲"),
-    ).slice(0, 80),
-    prompt: prompt.slice(0, 5000),
-    tags: tags.slice(0, 1000),
-  };
-}
-
-function runningHubVideoBody(
-  node: KernelNodeRequest,
-  inputs: KernelUpstreamInput[],
-  modelParameters: Record<string, unknown>,
-  prompt: string,
-) {
-  if (node.kind !== "video") {
-    throw new Error("RunningHub SparkVideo 仅支持视频节点");
-  }
-  const inputAssetUrls = inputs
-    .map((input) => modelResponseAssetUrl(input.output))
-    .filter((value): value is string => Boolean(value));
-  const firstFrameUrl =
-    (typeof modelParameters.firstFrameUrl === "string" &&
-      modelParameters.firstFrameUrl) ||
-    inputAssetUrls[0];
-  if (!firstFrameUrl) {
-    throw new Error("SparkVideo 需要连接一张图片作为首帧素材");
-  }
-  const lastFrameUrl =
-    (typeof modelParameters.lastFrameUrl === "string" &&
-      modelParameters.lastFrameUrl) ||
-    inputAssetUrls[1];
-  const conversionSlot = stringParameter(
-    modelParameters.conversionSlots,
-    "all",
-  );
-  return {
-    prompt,
-    resolution: stringParameter(modelParameters.resolution, "720p"),
-    duration: stringParameter(modelParameters.duration, "5"),
-    firstFrameUrl,
-    ...(lastFrameUrl ? { lastFrameUrl } : {}),
-    generateAudio: booleanParameter(modelParameters.generateAudio, true),
-    ratio: stringParameter(modelParameters.ratio, "adaptive"),
-    realPersonMode: booleanParameter(modelParameters.realPersonMode, true),
-    conversionSlots: [conversionSlot],
-    returnLastFrame: booleanParameter(modelParameters.returnLastFrame, false),
-    seed:
-      typeof modelParameters.seed === "number" &&
-      Number.isInteger(modelParameters.seed)
-        ? modelParameters.seed
-        : -1,
-  };
-}
-
-function runningHubImageEditBody(
-  label: string,
-  node: KernelNodeRequest,
-  inputs: KernelUpstreamInput[],
-  modelParameters: Record<string, unknown>,
-  prompt: string,
-  includeQuality: boolean,
-  requireReferenceImages: boolean,
-) {
-  if (node.kind !== "image") {
-    throw new Error(`${label} 仅支持图片节点`);
-  }
-  const references = onlyImageReferences(inputs, label);
-  if (requireReferenceImages && !references.length) {
-    throw new Error(`${label} 需要至少连接一张参考图片（支持 1-10 张）`);
-  }
-  if (!prompt.trim()) {
-    throw new Error(`${label} 需要填写提示词（prompt）`);
-  }
-  return {
-    prompt,
-    // 无参考图时不携带 imageUrls，由调用方切换到文生图端点
-    ...(references.length
-      ? { imageUrls: references.slice(0, 10).map((reference) => reference.url) }
-      : {}),
-    aspectRatio: stringParameter(modelParameters.aspectRatio, "16:9"),
-    resolution: stringParameter(modelParameters.resolution, "2k"),
-    ...(includeQuality
-      ? { quality: stringParameter(modelParameters.quality, "medium") }
-      : {}),
-  };
-}
-
-// 无参考图时，由图生图连接地址推导文生图端点。
-// 两族写法实测不同：banana 用 /image-to-image ↔ /text-to-image，
-// g-2.5 用 /flare/edit ↔ /sunburst/text-to-image（后者漏掉时会报 imageUrls 必填，2026-11-03）
-function runningHubTextToImageEndpoint(imageToImageEndpoint: string) {
-  return imageToImageEndpoint
-    .replace(/\/image-to-image\/?$/, "/text-to-image")
-    .replace(/\/flare\/edit\/?$/, "/sunburst/text-to-image")
-    .replace("rhart-image-g-2-official", "rhart-image-g-2");
-}
-
-function runningHubAsyncDescriptor(
-  payload: unknown,
-  queryEndpoint: string,
-): AsyncJobDescriptor | undefined {
-  if (!payload || typeof payload !== "object") return undefined;
-  const record = payload as Record<string, unknown>;
-  const nested =
-    record.data && typeof record.data === "object"
-      ? (record.data as Record<string, unknown>)
-      : record;
-  const externalJobId = stringField(nested, ["taskId", "task_id"]);
-  if (!externalJobId) return undefined;
-  const providerStatus = (
-    stringField(nested, ["status", "state"]) ?? "running"
-  ).toLowerCase();
-  if (["succeeded", "success", "completed", "done"].includes(providerStatus)) {
-    return undefined;
-  }
-  const pollUrl = `${queryEndpoint}?taskId=${encodeURIComponent(externalJobId)}`;
-  validateExternalEndpoint(pollUrl);
-  return {
-    externalJobId,
-    pollUrl,
-    providerStatus,
-    progress: numberField(nested, ["progress", "percent"]) ?? 5,
-  };
-}
-
 export function executeBuiltin(
   node: KernelNodeRequest,
   inputs: KernelUpstreamInput[],
@@ -1355,6 +746,31 @@ export function executeBuiltin(
         },
         executor: "kernel.material-source",
         preview: true,
+      },
+    };
+  }
+  if (
+    role === "execution" &&
+    node.parameters?.builtin === "rebuild.result-routing"
+  ) {
+    const policyYaml =
+      typeof node.parameters.routingPolicyYaml === "string"
+        ? node.parameters.routingPolicyYaml
+        : "";
+    const plan = resolveRebuildResultDestination({
+      policyYaml,
+      inputs,
+    });
+    const executor = "kernel.rebuild-result-routing";
+    return {
+      executor,
+      result: `结果去向：${plan.status} · ${plan.mode}（${plan.reason}）`,
+      output: {
+        type: node.kind,
+        text: JSON.stringify(plan),
+        data: { routingPlan: plan, sourceNodeIds: inputs.map((input) => input.nodeId) },
+        executor,
+        preview: false,
       },
     };
   }
@@ -1804,6 +1220,7 @@ export async function executeModel(
       prompt,
       true,
       false,
+      runningHubUsesPixelSize(model, base),
     );
     // 未连接参考图时自动从图生图切换为文生图
     if (!("imageUrls" in body)) {
@@ -1873,6 +1290,26 @@ export async function executeModel(
       modelParameters,
       sunoLyricsPrompt(node, inputs),
     );
+  } else if (model.protocol === "doc-rest") {
+    const spec = docApiSpecFromUiSchema(model.uiSchemaJson);
+    if (!spec) {
+      throw new ModelExecutionError(
+        "这条连接缺少接口文档规格，请回到“设置 → API Key”重新用文档导入一次",
+        { status: 400, code: "DOC_API_SPEC_MISSING" },
+      );
+    }
+    url = validateExternalEndpoint(spec.endpoint).toString();
+    const referenceUrls = providerInputs
+      .filter((input) =>
+        ["image", "video", "audio"].includes(input.kind ?? ""),
+      )
+      .map((input) => modelResponseAssetUrl(input.output))
+      .filter((value): value is string => Boolean(value));
+    body = docApiRequestBody(spec, prompt, referenceUrls, modelParameters);
+    if (spec.authMode === "x-api-key") {
+      headers.delete("authorization");
+      headers.set(spec.authHeader || "x-api-key", credential);
+    }
   } else if (model.protocol === "generic-rest" || model.protocol === "async-video") {
     body = {
       ...modelParameters,
@@ -1882,8 +1319,8 @@ export async function executeModel(
       prompt,
     };
   } else if (model.protocol === "gemini") {
-    if (node.kind !== "text" && node.kind !== "image") {
-      throw new Error("Gemini 连接当前仅支持文本或图片节点");
+    if (node.kind !== "text" && node.kind !== "document" && node.kind !== "image") {
+      throw new Error("Gemini 连接当前仅支持文本、文档或图片节点");
     }
     url = withGeminiQueryKey(resolveModelApiEndpoint(base), credential);
     if (modelEndpointKind(url) !== "gemini-generate-content") {
@@ -1894,7 +1331,7 @@ export async function executeModel(
         { status: 400, code: "MODEL_ENDPOINT_PROTOCOL_MISMATCH" },
       );
     }
-    if (node.kind === "text") streamMode = "gemini";
+    if (node.kind === "text" || node.kind === "document") streamMode = "gemini";
     if (node.kind === "image") {
       const aspectRatio =
         typeof modelParameters.aspectRatio === "string"
@@ -1922,8 +1359,8 @@ export async function executeModel(
       };
     }
   } else if (model.protocol === "anthropic-compatible") {
-    if (node.kind !== "text") {
-      throw new Error("原生 Claude 格式连接当前只支持文本节点");
+    if (node.kind !== "text" && node.kind !== "document") {
+      throw new Error("原生 Claude 格式连接当前只支持文本或文档节点");
     }
     url = resolveModelApiEndpoint(base);
     streamMode = "anthropic";
@@ -1934,8 +1371,8 @@ export async function executeModel(
       messages: [{ role: "user", content: prompt }],
     };
   } else if (model.protocol === "openai-responses") {
-    if (node.kind !== "text") {
-      throw new Error("OpenAI Responses 格式连接当前只支持文本节点");
+    if (node.kind !== "text" && node.kind !== "document") {
+      throw new Error("OpenAI Responses 格式连接当前只支持文本或文档节点");
     }
     url = resolveModelApiEndpoint(base);
     streamMode = "responses";
@@ -1944,14 +1381,21 @@ export async function executeModel(
       model: model.modelName,
       input: openAIResponsesInput(prompt, providerInputs),
     };
-  } else if (node.kind === "text") {
+  } else if (node.kind === "text" || node.kind === "document") {
     url = resolveModelApiEndpoint(base);
     streamMode = "openai";
     body = {
       ...modelParameters,
       model: model.modelName,
       messages: [
-        { role: "user", content: openAIChatContent(prompt, providerInputs) },
+        {
+          role: "user",
+          content: openAIChatContent(
+            prompt,
+            providerInputs,
+            inputConstraints.maxByType.video > 0,
+          ),
+        },
       ],
     };
   } else if (node.kind === "image") {
@@ -1965,7 +1409,11 @@ export async function executeModel(
         messages: [
           {
             role: "user",
-            content: openAIChatContent(prompt, providerInputs),
+            content: openAIChatContent(
+              prompt,
+              providerInputs,
+              inputConstraints.maxByType.video > 0,
+            ),
           },
         ],
       };
@@ -2057,7 +1505,7 @@ export async function executeModel(
     },
     // 非流式调用要等全文返回：分镜脚本等长文本生成远超旧 60 秒闸门，
     // 会被自家超时闸刀截断报“已取消或超时”（对话器流式链路不受此限）；2026-09-22 按 kind 放宽
-    node.kind === "text" || node.kind === "video"
+    node.kind === "text" || node.kind === "document" || node.kind === "video"
       ? 300_000
       : node.kind === "image"
         ? 180_000
@@ -2073,9 +1521,14 @@ export async function executeModel(
   const execution = normalizeRemoteOutput(payload, node, `model:${model.id}`);
   const asyncJob = isRunningHubProtocol(model.protocol)
     ? runningHubAsyncDescriptor(payload, runningHubQueryEndpoint(model.protocol))
-    : model.protocol === "async-video"
-      ? asyncDescriptor(payload, base)
-      : undefined;
+    : model.protocol === "doc-rest"
+      ? (() => {
+          const spec = docApiSpecFromUiSchema(model.uiSchemaJson);
+          return spec ? docApiAsyncDescriptor(spec, payload) : undefined;
+        })()
+      : model.protocol === "async-video"
+        ? asyncDescriptor(payload, base)
+        : undefined;
   return asyncJob ? { ...execution, asyncJob } : execution;
 }
 
@@ -2088,15 +1541,30 @@ export async function pollModelJob(
   validateExternalEndpoint(pollUrl);
   const credential = await modelCredential(model);
   const runningHub = isRunningHubProtocol(model.protocol);
+  const docSpec =
+    model.protocol === "doc-rest"
+      ? docApiSpecFromUiSchema(model.uiSchemaJson)
+      : null;
+  const docPoll = docSpec?.poll;
   const pollEndpoint = new URL(pollUrl);
   const taskId = pollEndpoint.searchParams.get("taskId");
-  if (runningHub) pollEndpoint.search = "";
+  const pollMethod = runningHub ? "POST" : (docPoll?.method ?? "GET");
+  if (runningHub || pollMethod === "POST") pollEndpoint.search = "";
+  else if (docPoll && docPoll.taskIdField !== "taskId") {
+    pollEndpoint.searchParams.delete("taskId");
+    if (taskId) pollEndpoint.searchParams.set(docPoll.taskIdField, taskId);
+  }
+  const pollBody = runningHub
+    ? { taskId }
+    : pollMethod === "POST" && docPoll
+      ? { [docPoll.taskIdField]: taskId }
+      : undefined;
   const payload = await fetchJson(
     pollEndpoint.toString(),
     {
-      method: runningHub ? "POST" : "GET",
+      method: pollMethod,
       headers: credentialHeaders(model, credential),
-      ...(runningHub ? { body: JSON.stringify({ taskId }) } : {}),
+      ...(pollBody ? { body: JSON.stringify(pollBody) } : {}),
       signal,
     },
     30_000,
@@ -2111,7 +1579,11 @@ export async function pollModelJob(
       ? (record.data as Record<string, unknown>)
       : record;
   const providerStatus = (
-    stringField(nested, ["status", "state"]) ?? "running"
+    stringField(nested, [
+      ...(docPoll?.statusField ? [docPoll.statusField] : []),
+      "status",
+      "state",
+    ]) ?? "running"
   ).toLowerCase();
   const progress = numberField(nested, ["progress", "percent"]) ?? 20;
   if (["failed", "error", "canceled", "cancelled"].includes(providerStatus)) {

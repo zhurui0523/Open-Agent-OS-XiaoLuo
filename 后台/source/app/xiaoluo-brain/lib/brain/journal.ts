@@ -20,12 +20,16 @@ export type JournalKind =
   | "tool_call" //    工具调用（name + 参数摘要）
   | "tool_result" //  工具结果（成功/失败 + 摘要）
   | "llm_error" //    LLM 中断/重试
+  | "llm_wait" //    等模型回包（长尾可观测）
+  | "tool_wait" //   等工具回包（长尾可观测）
+  | "tool_batch" //  工具批次调度摘要（batchId/只读并行数/副作用串行数/中止）
   | "steer" //        老板中途插话
   | "ask" //          反问挂起
   | "answer" //       反问应答
   | "budget" //       预算事件（软顶提示/硬顶截断）
   | "approval" //     审批决策留痕（批准/拒绝 + 闸门理由）
   | "host" //         宿主侧变化（换宿主、代跑能力面重谈）
+  | "goal" //         目标设定/清除（8.6 RPC 可见）
   | "assistant"; //   小逻对老板说的话（账本铁律：可见即留痕）
 
 export interface JournalEntry {

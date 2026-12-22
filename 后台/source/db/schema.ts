@@ -1661,3 +1661,37 @@ export const outboxEvents = mysqlTable(
     index("outbox_aggregate_idx").on(table.aggregateType, table.aggregateId),
   ],
 );
+
+/**
+ * P0-1 会话事件表：append-only 事件流的事实源。
+ * id 由 (userId, conversationId, seq) 稳定派生，重复写入幂等（ON DUPLICATE KEY UPDATE）。
+ * 现有 JSONL 事件流通过 session-events.ts 适配器双写；读路径先投影此表，缺失时回退 JSONL。
+ */
+export const sessionEvents = mysqlTable(
+  "xiaoluo_v2_session_events",
+  {
+    id: id("id", 160).primaryKey(),
+    userId: id("user_id", 160).notNull(),
+    conversationId: id("conversation_id", 160).notNull(),
+    seq: int("seq", { unsigned: true }).notNull(),
+    type: varchar("type", { length: 64 }).notNull(),
+    payloadJson: longtext("payload_json").notNull(),
+    tsMs: bigint("ts_ms", { mode: "number", unsigned: true }).notNull(),
+    createdAt: timestamp("created_at"),
+  },
+  (table) => [
+    uniqueIndex("session_events_user_conv_seq_unique").on(
+      table.userId,
+      table.conversationId,
+      table.seq,
+    ),
+    index("session_events_conv_type_idx").on(
+      table.conversationId,
+      table.type,
+    ),
+    index("session_events_user_created_idx").on(
+      table.userId,
+      table.createdAt,
+    ),
+  ],
+);

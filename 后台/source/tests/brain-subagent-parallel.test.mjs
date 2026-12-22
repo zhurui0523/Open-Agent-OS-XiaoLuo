@@ -4,7 +4,8 @@
  * 原来 dispatch_subagent 只读、单任务、写入口直接抛错。现在：
  *  - tasks 一次派 2–3 个只读任务并行跑，结论合并回流；
  *  - canWrite=true 且宿主开了写权限才允许子 Agent 写文件，且改动登记回主线程；
- *  - 写任务一律串行，避免多个子 Agent 同时落盘互相踩。
+ *  - 可写任务默认串行；给了互不重叠的 writeScopes 才并行，每个子 Agent 的写入被锁在自己那段范围；
+ *  - 范围重叠或缺失会自动退回串行，避免多个子 Agent 同时落盘互相踩。
  */
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -143,6 +144,86 @@ test("可写：宿主开权限后子 Agent 能写，且改动登记回主线程�
   assert.equal(fsWrites[0].path, "docs/a.md");
   const toolText = String(agent.serialize().messages.find((m) => m.role === "tool")?.content ?? "");
   assert.match(toolText, /【子 Agent 改过的文件】docs\/a\.md/);
+});
+
+test("可写并行：写入范围互不重叠时，两个子 Agent 同时改各自目录", async () => {
+  const { agent, fsWrites, childStart, childEnd } = harness({
+    parentScript: [
+      {
+        toolCall: {
+          name: "dispatch_subagent",
+          arguments: {
+            tasks: ["改 A 模块", "改 B 模块"],
+            canWrite: true,
+            writeScopes: [["src/a"], ["src/b"]],
+          },
+        },
+      },
+      { content: "两边都改完了。" },
+    ],
+    extraPorts: { subagent: { maxDepth: 1, write: true } },
+    childDelayMs: 80,
+    childScript: ({ taskText, callIndex }) => {
+      const path = taskText.includes("A") ? "src/a/x.ts" : "src/b/y.ts";
+      if (callIndex === 0) {
+        return reply("", {
+          toolCalls: [{ id: "r1", name: "read_file", arguments: { path } }],
+          finishReason: "tool_calls",
+        });
+      }
+      if (callIndex === 1) {
+        return reply("", {
+          toolCalls: [{ id: "w1", name: "write_file", arguments: { path, content: "done" } }],
+          finishReason: "tool_calls",
+        });
+      }
+      return null;
+    },
+  });
+  await agent.reply("并行改两个模块");
+  const toolText = String(agent.serialize().messages.find((m) => m.role === "tool")?.content ?? "");
+  assert.equal(fsWrites.length, 2, JSON.stringify(fsWrites));
+  assert.deepEqual(fsWrites.map((w) => w.path).sort(), ["src/a/x.ts", "src/b/y.ts"]);
+  assert.match(toolText, /【子 Agent 改过的文件】src\/a\/x\.ts、src\/b\/y\.ts/);
+  assert.ok(childStart[1] < childEnd[0], "可写任务在范围不重叠时应当真并行");
+});
+
+test("可写范围越界：子 Agent 只能写自己那段，越界不落盘", async () => {
+  const { agent, fsWrites } = harness({
+    parentScript: [
+      {
+        toolCall: {
+          name: "dispatch_subagent",
+          arguments: {
+            tasks: ["改 A 模块", "改 B 模块"],
+            canWrite: true,
+            writeScopes: [["src/a"], ["src/b"]],
+          },
+        },
+      },
+      { content: "按范围改。" },
+    ],
+    extraPorts: { subagent: { maxDepth: 1, write: true } },
+    childScript: ({ taskText, callIndex }) => {
+      const own = taskText.includes("A") ? "src/a/x.ts" : "src/b/y.ts";
+      const wrong = taskText.includes("A") ? "src/b/y.ts" : "src/a/x.ts";
+      if (callIndex === 0) {
+        return reply("", {
+          toolCalls: [{ id: "r1", name: "read_file", arguments: { path: own } }],
+          finishReason: "tool_calls",
+        });
+      }
+      if (callIndex === 1) {
+        return reply("", {
+          toolCalls: [{ id: "w1", name: "write_file", arguments: { path: wrong, content: "steal" } }],
+          finishReason: "tool_calls",
+        });
+      }
+      return null;
+    },
+  });
+  await agent.reply("并行改两个模块");
+  assert.equal(fsWrites.length, 0, "越界写入必须被范围闸门挡住");
 });
 
 test("只读子 Agent 不许写：write_file 被挡，不会落盘", async () => {

@@ -30,6 +30,12 @@ node scripts/gate.mjs --fast   # 提交前用（跳过构建与覆盖率，约 6
 - **快照差异必须显式确认**：只有 `XIAOLUO_SNAPSHOT_UPDATE=1` 才允许改写基线，测试自己绝不偷偷改；
 - **静默 catch 只许缩不许涨**：新增一处空 catch 直接失败，既有 169 处冻结在 `scripts/silent-catch-allowlist.json`。
 
+## App Bridge（软件适配器）
+
+对话里的 AI 可以通过 `app_bridge` 调用本机开源软件适配器（当前内置 FreeCAD），适配器只暴露声明过的结构化工具，不开放任意 shell。插件台会列出本机适配器与可用状态；软件未安装时会明确标记，装好后无需改代码即可启用。
+
+设计与协议见 [`App-Bridge-设计-20261118.md`](App-Bridge-设计-20261118.md)。
+
 ## 提交即验收
 
 `scripts/install-git-hooks.mjs` 会装 `pre-commit` 钩子，提交前自动跑 `gate --fast`；CI 与本地是同一套脚本，避免"本地绿、CI 红"。

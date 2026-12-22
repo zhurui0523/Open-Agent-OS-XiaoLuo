@@ -509,6 +509,14 @@ xiaoluo_v2_secret_refs,name,varchar,mysql,secretRefs
 xiaoluo_v2_secret_refs,purpose,varchar,mysql,secretRefs
 xiaoluo_v2_secret_refs,updated_at,timestamp,mysql,secretRefs
 xiaoluo_v2_secret_refs,workspace_id,id,mysql,secretRefs
+xiaoluo_v2_session_events,conversation_id,id,mysql,sessionEvents
+xiaoluo_v2_session_events,created_at,timestamp,mysql,sessionEvents
+xiaoluo_v2_session_events,id,id,mysql,sessionEvents
+xiaoluo_v2_session_events,payload_json,longtext,mysql,sessionEvents
+xiaoluo_v2_session_events,seq,int,mysql,sessionEvents
+xiaoluo_v2_session_events,ts_ms,bigint,mysql,sessionEvents
+xiaoluo_v2_session_events,type,varchar,mysql,sessionEvents
+xiaoluo_v2_session_events,user_id,id,mysql,sessionEvents
 xiaoluo_v2_system_heartbeats,component,varchar,mysql,systemHeartbeats
 xiaoluo_v2_system_heartbeats,created_at,timestamp,mysql,systemHeartbeats
 xiaoluo_v2_system_heartbeats,detail_json,longtext,mysql,systemHeartbeats

@@ -14,6 +14,7 @@ import { DEFAULT_CHAT_AGENT_CONFIG, type ChatAgentConfig, type ChatAgentPorts } 
 import { startSpan, tracesEnabled } from "./trace";
 import { envLayer, resolveConfig } from "../../../../shared/agent-config.mjs";
 import { buildXiaoluoChatPrompt } from "./prompts";
+import { applyServiceOverrides, type AgentServiceOverrides } from "./service-registry";
 import type { ChatMessage, CodeArtifact } from "./types";
 
 /**
@@ -49,6 +50,8 @@ export interface CreateChatAgentOptions {
   localExecution?: boolean;
   /** 整份替换系统提示词（给了它就不再用 capabilityCatalog 拼） */
   systemPrompt?: string;
+  /** 服务 seam 覆盖（P1-6）：按任务/profile 换 LLM / 文件 / 命令 / UI provider，不改调用方 */
+  services?: AgentServiceOverrides;
 }
 
 /** 装配一个对话型小逻；恢复历史时把存档的 messages / lastCode 传给构造函数的后两个参数 */
@@ -58,17 +61,18 @@ export function createChatAgent(
   restoreLastCode?: CodeArtifact,
 ): ChatAgent {
   let built: ChatAgent | null = null;
+  const basePorts = applyServiceOverrides(opts.ports, opts.services);
   // 模型调用 span（第 7.12 项）：开了 trace 才包一层，未开时原样用宿主端口（零开销）
   const ports: ChatAgentPorts = tracesEnabled()
     ? {
-        ...opts.ports,
+        ...basePorts,
         callLLM: async (req) => {
           const span = startSpan("llm.call", {
             ...(built?.traceId() ? { traceId: built.traceId() as string } : {}),
             attributes: { model: req.model, messages: req.messages.length, tools: req.tools.length },
           });
           try {
-            const res = await opts.ports.callLLM(req);
+            const res = await basePorts.callLLM(req);
             span.end("ok", {
               promptTokens: res.usage?.promptTokens ?? 0,
               completionTokens: res.usage?.completionTokens ?? 0,

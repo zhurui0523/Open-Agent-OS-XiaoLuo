@@ -46,7 +46,7 @@ test("result slots reject empty upstream output and preserve usable output", asy
   );
   assert.match(nodeCard, /node\.result &&[\s\S]{0,80}!kernelOutput/);
   assert.match(nodeCard, /isGeneratingResultPlaceholder/);
-  assert.match(nodeCard, /正在生成中…/);
+  assert.match(nodeCard, /<strong>生成中<\/strong>/);
   assert.match(nodeCard, /role="status"/);
   assert.match(nodeCard, /node-kind-\$\{node\.kind\}/);
   assert.match(nodeCard, /isSizedTextResult/);
@@ -70,9 +70,9 @@ test("result slots reject empty upstream output and preserve usable output", asy
   assert.match(styles, /@keyframes result-placeholder-spin/);
   assert.match(
     styles,
-    /\.canvas-node\.is-empty-result-placeholder \{[\s\S]{0,220}border:\s*1px solid #dbe3ee;[\s\S]{0,100}border-radius:\s*22px;[\s\S]{0,100}background:\s*#f8fafc;/,
+    /\.canvas-node\.is-empty-result-placeholder \{[\s\S]{0,220}border:\s*1px solid #dbe3ee;[\s\S]{0,100}border-radius:\s*22px;[\s\S]{0,100}background:\s*#fafafc;/,
   );
-  assert.match(styles, /\.result-placeholder-header \{[\s\S]{0,260}border-bottom:\s*1px solid #e8edf3;/);
+  assert.match(styles, /\.result-placeholder-header \{[\s\S]{0,260}border-bottom:\s*1px solid #ededf4;/);
   assert.match(
     styles,
     /node-role-result\.node-kind-text:not\(\.is-empty-result-placeholder\)[\s\S]{0,180}width: 360px;[\s\S]{0,80}height: 400px/,
@@ -110,7 +110,8 @@ test("failed runs settle downstream placeholders instead of leaving them spinnin
   assert.match(controller, /\["queued", "waiting", "running"\]\.includes\(task\.status\)/);
   assert.match(controller, /reconciledKernelRuns/);
   assert.match(controller, /recoverableRunIds/);
-  assert.match(controller, /void readRunState\(runId\)\.catch/);
+  assert.match(controller, /const state = await readRunState\(runId\)/);
+  assert.match(controller, /for \(let attempt = 0; attempt < 900; attempt \+= 1\)/, "在途 run 必须持续盯到终态");
   assert.match(worker, /status: "skipped"/);
   assert.match(worker, /eq\(kernelTasks\.status, "queued"\)/);
   assert.match(worker, /因上游节点失败未执行/);
@@ -281,8 +282,9 @@ test("结果去向：覆盖原图复用已有结果卡片，另存新图保持�
   );
   assert.match(
     controller,
-    /return !hasGeneratedOutput \|\| overwriteResultIds\.has\(node\.id\);/,
+    /if \(hasGeneratedOutput\) return overwriteResultIds\.has\(node\.id\);/,
   );
+  assert.match(controller, /return !claimedResultNodeIds\.has\(node\.id\);/);
   // 不标记复用，服务端才会为这张卡片重跑一次 result-slot
   assert.match(
     controller,

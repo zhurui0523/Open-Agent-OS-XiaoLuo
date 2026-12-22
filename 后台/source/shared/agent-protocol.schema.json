@@ -1,0 +1,1456 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://xiaoluo.local/protocol/agent-v1.schema.json",
+  "title": "XiaoLuo Agent App Server Protocol",
+  "description": "由 app/xiaoluo-brain/lib/brain/agent-wire.ts 自动生成；手工修改会被 --check 拦下。",
+  "x-agent-protocol": {
+    "jsonrpcVersion": "2.0",
+    "protocolVersion": 1,
+    "rpcMethods": [
+      "thread/start",
+      "thread/resume",
+      "thread/revert",
+      "thread/fork",
+      "thread/read",
+      "thread/capabilities",
+      "thread/model/update",
+      "thread/artifact/edit",
+      "thread/journal",
+      "turn/start",
+      "turn/steer",
+      "turn/answer",
+      "turn/interrupt",
+      "approval/decide",
+      "tool/decide",
+      "skills/list",
+      "hooks/list",
+      "plugins/list",
+      "fs/watch",
+      "thread/items/list",
+      "thread/goal/get",
+      "thread/goal/set",
+      "thread/goal/clear",
+      "agent/graph",
+      "agent/messages"
+    ],
+    "eventMethods": [
+      "event/ui",
+      "event/stream",
+      "event/turn",
+      "event/approval",
+      "event/tool-request",
+      "event/error"
+    ],
+    "hostToolPorts": [
+      "generateMedia",
+      "vision",
+      "desktop",
+      "webdriver",
+      "uia",
+      "ssh",
+      "deploy",
+      "publishPlugin",
+      "mcp"
+    ],
+    "rpcErrors": {
+      "PARSE_ERROR": -32700,
+      "INVALID_REQUEST": -32600,
+      "METHOD_NOT_FOUND": -32601,
+      "INVALID_PARAMS": -32602,
+      "INTERNAL_ERROR": -32603,
+      "THREAD_NOT_FOUND": -32010,
+      "TURN_RUNNING": -32011,
+      "NO_PENDING_ASK": -32012,
+      "MODEL_UNAVAILABLE": -32013,
+      "PROTOCOL_MISMATCH": -32014,
+      "APPROVAL_STALE": -32015,
+      "TOOL_REQUEST_STALE": -32016
+    }
+  },
+  "definitions": {
+    "AgentThreadMethod": {
+      "enum": [
+        "thread/start",
+        "thread/resume",
+        "thread/revert",
+        "thread/fork",
+        "thread/read",
+        "thread/capabilities",
+        "thread/model/update",
+        "thread/artifact/edit",
+        "thread/journal"
+      ]
+    },
+    "AgentTurnMethod": {
+      "enum": [
+        "turn/start",
+        "turn/steer",
+        "turn/answer",
+        "turn/interrupt"
+      ]
+    },
+    "AgentEcosystemMethod": {
+      "enum": [
+        "skills/list",
+        "hooks/list",
+        "plugins/list",
+        "fs/watch",
+        "thread/items/list",
+        "thread/goal/get",
+        "thread/goal/set",
+        "thread/goal/clear",
+        "agent/graph",
+        "agent/messages"
+      ]
+    },
+    "AgentApprovalMethod": {
+      "const": "approval/decide"
+    },
+    "AgentHostToolMethod": {
+      "const": "tool/decide"
+    },
+    "AgentRpcMethod": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/AgentThreadMethod"
+        },
+        {
+          "$ref": "#/definitions/AgentTurnMethod"
+        },
+        {
+          "$ref": "#/definitions/AgentApprovalMethod"
+        },
+        {
+          "$ref": "#/definitions/AgentHostToolMethod"
+        },
+        {
+          "$ref": "#/definitions/AgentEcosystemMethod"
+        }
+      ]
+    },
+    "AgentEventMethod": {
+      "enum": [
+        "event/ui",
+        "event/stream",
+        "event/turn",
+        "event/approval",
+        "event/tool-request",
+        "event/error"
+      ]
+    },
+    "AgentThreadSnapshot": {
+      "type": "object",
+      "properties": {
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ChatMessage"
+          }
+        },
+        "usedTokens": {
+          "type": "number"
+        },
+        "lastCode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CodeArtifact"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "goal": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "goal": {
+                  "type": "string"
+                },
+                "criteria": {
+                  "type": "string"
+                },
+                "setAt": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "goal",
+                "criteria",
+                "setAt"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dirtyCodeFiles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "readPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "codingSession": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CodingSession"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "agentGraph": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AgentGraphSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "messages",
+        "usedTokens",
+        "lastCode",
+        "goal",
+        "dirtyCodeFiles",
+        "readPaths"
+      ]
+    },
+    "PermissionMode": {
+      "enum": [
+        "default",
+        "auto",
+        "full"
+      ]
+    },
+    "ThreadHandleParams": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "canvasId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversationId",
+        "model",
+        "canvasId"
+      ]
+    },
+    "ThreadStartParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadHandleParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "capabilityCatalog": {
+          "type": "string"
+        },
+        "localExecution": {
+          "type": "boolean"
+        },
+        "systemPrompt": {
+          "type": "string"
+        },
+        "hostTools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HostToolPort"
+          }
+        },
+        "hostModelVision": {
+          "type": "boolean"
+        },
+        "mcpTools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/McpToolInfo"
+          }
+        },
+        "permissionMode": {
+          "$ref": "#/definitions/PermissionMode"
+        }
+      }
+    },
+    "ThreadResumeParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadStartParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/definitions/AgentThreadSnapshot"
+        }
+      },
+      "required": [
+        "snapshot"
+      ]
+    },
+    "ThreadRevertParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadResumeParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "toTurnId": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "toTurnId"
+      ]
+    },
+    "ThreadForkParams": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "canvasId": {
+          "type": "string"
+        },
+        "fromConversationId": {
+          "type": "string"
+        },
+        "sourceSnapshot": {
+          "$ref": "#/definitions/AgentThreadSnapshot"
+        },
+        "hostTools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HostToolPort"
+          }
+        },
+        "hostModelVision": {
+          "type": "boolean"
+        },
+        "mcpTools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/McpToolInfo"
+          }
+        },
+        "permissionMode": {
+          "$ref": "#/definitions/PermissionMode"
+        }
+      },
+      "required": [
+        "model",
+        "canvasId",
+        "fromConversationId"
+      ]
+    },
+    "ThreadReadParams": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversationId"
+      ]
+    },
+    "ThreadCapabilitiesParams": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversationId"
+      ]
+    },
+    "ThreadModelUpdateParams": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversationId",
+        "model"
+      ]
+    },
+    "ThreadArtifactEditParams": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "edits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "content": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "content"
+            ]
+          }
+        }
+      },
+      "required": [
+        "conversationId",
+        "edits"
+      ]
+    },
+    "ThreadJournalParams": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "conversationId"
+      ]
+    },
+    "TurnStartParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadReadParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "mimeType": {
+                "type": "string"
+              },
+              "dataUrl": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "mimeType",
+              "dataUrl"
+            ]
+          }
+        },
+        "audio": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "mimeType": {
+                "type": "string"
+              },
+              "dataUrl": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "mimeType",
+              "dataUrl"
+            ]
+          }
+        },
+        "workContract": {
+          "$ref": "#/definitions/WorkGoalContract"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "TurnSteerParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadReadParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "TurnAnswerParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadReadParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "answer": {
+          "$ref": "#/definitions/AskUserAnswer"
+        }
+      },
+      "required": [
+        "answer"
+      ]
+    },
+    "TurnInterruptParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadReadParams"
+        }
+      ],
+      "type": "object"
+    },
+    "AgentApprovalEvent": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AgentEventBase"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "event/approval"
+        },
+        "approvalId": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "command",
+            "stdin",
+            "git",
+            "service",
+            "service-setup"
+          ]
+        },
+        "subject": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expiresAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "method",
+        "approvalId",
+        "scope",
+        "subject",
+        "action",
+        "reasons",
+        "expiresAt"
+      ]
+    },
+    "ApprovalDecideParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadReadParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "approvalId": {
+          "type": "string"
+        },
+        "approved": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "approvalId",
+        "approved"
+      ]
+    },
+    "ApprovalDecideResult": {
+      "type": "object",
+      "properties": {
+        "decided": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "decided"
+      ]
+    },
+    "HostToolPort": {
+      "enum": [
+        "generateMedia",
+        "vision",
+        "desktop",
+        "webdriver",
+        "uia",
+        "ssh",
+        "deploy",
+        "publishPlugin",
+        "mcp"
+      ]
+    },
+    "AgentHostToolEvent": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AgentEventBase"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "event/tool-request"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "port": {
+          "$ref": "#/definitions/HostToolPort"
+        },
+        "call": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {}
+        },
+        "expiresAt": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "method",
+        "requestId",
+        "port",
+        "call",
+        "args",
+        "expiresAt"
+      ]
+    },
+    "ToolDecideParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadReadParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {},
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestId",
+        "ok"
+      ]
+    },
+    "ToolDecideResult": {
+      "type": "object",
+      "properties": {
+        "settled": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "settled"
+      ]
+    },
+    "ThreadHandleResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "existed": {
+          "type": "boolean"
+        },
+        "seq": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "conversationId",
+        "existed",
+        "seq"
+      ]
+    },
+    "ThreadForkResult": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThreadHandleResult"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "forkedFrom": {
+          "type": "string"
+        },
+        "snapshot": {
+          "$ref": "#/definitions/AgentThreadSnapshot"
+        }
+      },
+      "required": [
+        "forkedFrom",
+        "snapshot"
+      ]
+    },
+    "ThreadReadResult": {
+      "type": "object",
+      "properties": {
+        "snapshot": {
+          "$ref": "#/definitions/AgentThreadSnapshot"
+        },
+        "turnId": {
+          "type": "number"
+        },
+        "running": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "snapshot",
+        "turnId",
+        "running"
+      ]
+    },
+    "ThreadCapabilitiesResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "toolNames": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "caps": {
+          "$ref": "#/definitions/RuntimeToolCaps"
+        }
+      },
+      "required": [
+        "conversationId",
+        "toolNames",
+        "caps"
+      ]
+    },
+    "ThreadJournalEntry": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "type": "number"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ts",
+        "kind",
+        "note"
+      ]
+    },
+    "EcosystemParams": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "conversationId"
+      ]
+    },
+    "SkillInfo": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ]
+    },
+    "SkillsListResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/SkillInfo"
+          }
+        }
+      },
+      "required": [
+        "conversationId",
+        "skills"
+      ]
+    },
+    "HookInfo": {
+      "type": "object",
+      "properties": {
+        "when": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string"
+        },
+        "match": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "when"
+      ]
+    },
+    "HooksListResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "hooks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HookInfo"
+          }
+        }
+      },
+      "required": [
+        "conversationId",
+        "hooks"
+      ]
+    },
+    "PluginInfo": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "skillCount": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "skillCount"
+      ]
+    },
+    "PluginsListResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PluginInfo"
+          }
+        }
+      },
+      "required": [
+        "conversationId",
+        "plugins"
+      ]
+    },
+    "FsWatchParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/EcosystemParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "since": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "paths"
+      ]
+    },
+    "FsWatchChange": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "added",
+            "changed",
+            "removed"
+          ]
+        },
+        "digest": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ]
+    },
+    "FsWatchResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/FsWatchChange"
+          }
+        },
+        "digests": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "conversationId",
+        "changes",
+        "digests"
+      ]
+    },
+    "ThreadItemsParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/EcosystemParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "number"
+        }
+      }
+    },
+    "ThreadItem": {
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "number"
+        },
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ]
+        },
+        "content": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "role",
+        "content"
+      ]
+    },
+    "ThreadItemsResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/ThreadItem"
+          }
+        }
+      },
+      "required": [
+        "conversationId",
+        "items"
+      ]
+    },
+    "GoalState": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "goal": {
+              "type": "string"
+            },
+            "criteria": {
+              "type": "string"
+            },
+            "setAt": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "goal",
+            "criteria",
+            "setAt"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ThreadGoalResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "goal": {
+          "$ref": "#/definitions/GoalState"
+        }
+      },
+      "required": [
+        "conversationId",
+        "goal"
+      ]
+    },
+    "ThreadGoalSetParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/EcosystemParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "goal": {
+          "type": "string"
+        },
+        "criteria": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "goal"
+      ]
+    },
+    "AgentGraphResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "graph": {
+          "$ref": "#/definitions/AgentGraphSnapshot"
+        }
+      },
+      "required": [
+        "conversationId",
+        "graph"
+      ]
+    },
+    "AgentMessagesParams": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/EcosystemParams"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "number"
+        }
+      }
+    },
+    "AgentMessagesResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "messages": {}
+      },
+      "required": [
+        "conversationId",
+        "messages"
+      ]
+    },
+    "TurnStartResult": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "number"
+        },
+        "started": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "conversationId",
+        "turnId",
+        "started"
+      ]
+    },
+    "AgentEventBase": {
+      "type": "object",
+      "properties": {
+        "conversationId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "number"
+        },
+        "seq": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "conversationId",
+        "turnId",
+        "seq"
+      ]
+    },
+    "AgentUiEvent": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AgentEventBase"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "event/ui"
+        },
+        "kind": {
+          "$ref": "#/definitions/ChatUIKind"
+        },
+        "content": {
+          "type": "string"
+        },
+        "meta": {
+          "$ref": "#/definitions/ChatUIEventMeta"
+        }
+      },
+      "required": [
+        "method",
+        "kind",
+        "content"
+      ]
+    },
+    "AgentStreamEvent": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AgentEventBase"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "event/stream"
+        },
+        "phase": {
+          "enum": [
+            "begin",
+            "delta",
+            "end"
+          ]
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "phase"
+      ]
+    },
+    "AgentTurnEvent": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AgentEventBase"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "event/turn"
+        },
+        "phase": {
+          "enum": [
+            "started",
+            "ended"
+          ]
+        },
+        "outcome": {
+          "type": "object",
+          "properties": {
+            "usedTokens": {
+              "type": "number"
+            },
+            "steps": {
+              "type": "number"
+            },
+            "interrupted": {
+              "type": "boolean"
+            },
+            "stopped": {
+              "type": "boolean"
+            },
+            "budgetExhausted": {
+              "type": "boolean"
+            },
+            "closedBy": {
+              "const": "soft"
+            },
+            "progressed": {
+              "type": "boolean"
+            },
+            "workEvaluation": {
+              "$ref": "#/definitions/WorkTaskEvaluationOutcome"
+            }
+          },
+          "required": [
+            "usedTokens",
+            "steps"
+          ]
+        }
+      },
+      "required": [
+        "method",
+        "phase"
+      ]
+    },
+    "AgentErrorEvent": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AgentEventBase"
+        }
+      ],
+      "type": "object",
+      "properties": {
+        "method": {
+          "const": "event/error"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "message"
+      ]
+    },
+    "AgentEvent": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/AgentUiEvent"
+        },
+        {
+          "$ref": "#/definitions/AgentStreamEvent"
+        },
+        {
+          "$ref": "#/definitions/AgentTurnEvent"
+        },
+        {
+          "$ref": "#/definitions/AgentApprovalEvent"
+        },
+        {
+          "$ref": "#/definitions/AgentHostToolEvent"
+        },
+        {
+          "$ref": "#/definitions/AgentErrorEvent"
+        }
+      ]
+    },
+    "JsonRpcRequest": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {},
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "$ref": "#/definitions/AgentRpcMethod"
+        },
+        "params": {}
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "method"
+      ]
+    },
+    "JsonRpcSuccess": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {},
+        "id": {
+          "type": "string"
+        },
+        "result": {}
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "result"
+      ]
+    },
+    "JsonRpcFailure": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {},
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "number"
+            },
+            "message": {
+              "type": "string"
+            },
+            "data": {}
+          },
+          "required": [
+            "code",
+            "message"
+          ]
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "id",
+        "error"
+      ]
+    },
+    "JsonRpcResponse": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/JsonRpcSuccess"
+        },
+        {
+          "$ref": "#/definitions/JsonRpcFailure"
+        }
+      ]
+    },
+    "JsonRpcNotification": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {},
+        "method": {
+          "$ref": "#/definitions/AgentEventMethod"
+        },
+        "params": {
+          "$ref": "#/definitions/AgentEvent"
+        }
+      },
+      "required": [
+        "jsonrpc",
+        "method",
+        "params"
+      ]
+    }
+  }
+}

@@ -18,6 +18,7 @@ import type { GitOp, McpToolInfo, Modality } from "./types";
 export type ChatToolName =
   | "write_code" //     写代码：产出文件集 → 对话流显示代码卡
   | "preview_code" //   预览代码效果：HTML 类产物沙箱渲染 → 预览卡
+  | "publish_plugin" // 发布插件：最近代码产物安装到插件台（宿主给了 publishPlugin 口才注册）
   | "read_current_program" // 读当前产物：最近 write_code 产物的文件全文
   | "generate_media" // 直接派画布节点生成（图片/视频/音频/文档/文本）
   | "ask_user" //       反问：挂起等老板回答
@@ -31,6 +32,7 @@ export type ChatToolName =
   | "delete_file" //     删除（fs 口带 deletePath 才注册；需先看过 + confirm）
   | "dispatch_subagent" // 只读研究子 Agent（宿主给 subagent 口才注册；P1-5）
   | "run_command" //    受控命令（command 口，建议接 sandbox 分级闸门）
+  | "code_mode" //      长驻代码会话：同一 REPL 里连续执行 JS/Python，变量与状态保留
   | "write_stdin" //    交互会话续写（command 口 startSession/writeSession，无会话口时不注册）
   | "list_sessions" //  交互会话清单（command 口带 listSessions；退出码/剩余 TTL 一目了然）
   | "start_service" //  启动长驻服务（service 口：dev server 等）
@@ -47,7 +49,11 @@ export type ChatToolName =
   | "review_code" //    多维代码审查：对当前产物做 正确性/安全/健壮性/性能/可维护性 审查（LLM） // REVIEW-TS
   | "ssh_exec" //       SSH 远程执行：在远程主机跑命令（系统 OpenSSH，只密钥认证；整桌口开关门控） // SSH-TS
   | "inspect_screen" //  截屏自检：截内嵌浏览器/整窗画面，图片入模型上下文（视觉口）
+  | "render_screenshot" // 服务端无头浏览器截图：url/工作区 HTML → 图片回灌模型（不依赖桌面客户端）
+  | "verify_preview" // 服务端无头浏览器行为验证：交互步骤+断言 → 功能类验收的实测证据
   | "tool_search" //     工具检索：按任务描述找到该用哪个工具（P1-5）
+  | "collab_board" // 协作板：定向留言 / 产物交接 / 升级老板 / 收件箱已读
+  | "discover_capabilities" // 能力发现：按任务检索工作区已安装的 Skill/Agent/Workflow/App/Plugin 等统一能力
   | "context_meter" //   上下文自省：查当前用量百分比，自己决定要不要先压缩（P1-5）
   | "operate_ui" //      真鼠标：内嵌浏览器内点击/输入/滚动/按键（视觉口）
   | "read_browser_dom" // 页面快照：URL/正文/可交互元素坐标（视觉口；纯文本模型的眼睛）
@@ -62,7 +68,8 @@ export type ChatToolName =
   | "web_eval" //       外部浏览器：页面上下文执行 JS 取值
   | "web_record" //     外部浏览器：录制演示转技能（start/stop/save/list/delete） // RECORD-TS
   | "web_replay" //    外部浏览器：回放已录技能（按名或内联 steps） // RECORD-TS
-  | "apply_patch"; //   结构化补丁：@@ 上下文锚点，一次调用可 update/add/delete 多文件 // PATCH-TS
+  | "apply_patch" //   结构化补丁：@@ 上下文锚点，一次调用可 update/add/delete 多文件 // PATCH-TS
+  | "app_bridge"; //   软件适配器：控制 FreeCAD / Blender / Inkscape 等已注册软件
 
 // ---------- 工具参数 ----------
 
@@ -75,6 +82,22 @@ export interface WriteCodeArgs {
 export interface PreviewCodeArgs {
   /** 指定预览某个文件（缺省 = 入口文件） */
   file?: string;
+}
+
+/** 把最近一次 write_code 产物发布成插件并安装到插件台 */
+export interface PublishPluginArgs {
+  /** 插件名称（显示在插件台） */
+  name: string;
+  /** 插件说明（可选，缺省「由小逻生成的插件：名称」） */
+  description?: string;
+}
+
+export interface PublishPluginResult {
+  packageKey: string;
+  version: string;
+  name: string;
+  entryPath: string;
+  message: string;
 }
 
 export interface GenerateMediaArgs {
@@ -236,6 +259,25 @@ export interface ReviewCodeArgs {
   focus?: string;
 }
 
+/** 页面行为验证参数（verify_preview） */
+export interface VerifyPreviewArgs {
+  url?: string;
+  file?: string;
+  width?: number;
+  height?: number;
+  waitMs?: number;
+  steps: Array<{
+    action: "click" | "fill" | "select" | "press" | "assertText" | "assertNotText" | "assertVisible" | "wait";
+    selector?: string;
+    text?: string;
+    value?: string;
+    expected?: string;
+    waitMs?: number;
+    timeoutMs?: number;
+    label?: string;
+  }>;
+}
+
 /** SSH 远程执行参数（ssh_exec） */
 export interface SshExecArgs {
   /** 远程主机名或 IP */
@@ -296,6 +338,12 @@ export interface DebateIdeasArgs {
   topic: string;
   /** 视角列表（缺省自动三视角） */
   viewpoints?: string[];
+  /** viewpoints=多视角碰撞（默认）；roles=角色辩论+投票裁决 */
+  mode?: "viewpoints" | "roles";
+  /** 角色列表（仅 roles 模式）：可传角色 id（researcher/coder/reviewer/coordinator）或自定义角色名 */
+  roles?: string[];
+  /** roles 模式是否投票（默认 true） */
+  vote?: boolean;
 }
 
 /** setup_service 工具参数：本地服务搭建 */
@@ -452,6 +500,23 @@ const PREVIEW_CODE_SCHEMA = {
   },
 };
 
+const PUBLISH_PLUGIN_SCHEMA = {
+  type: "function",
+  function: {
+    name: "publish_plugin",
+    description:
+      "把最近一次 write_code 产出的代码产物（含 HTML 入口）发布成插件并安装到插件台，装好后老板在插件台就能直接打开运行。老板说「做一个 XX 插件」「装到插件台」时，在 write_code + preview_code 之后直接调用；不用让老板手动点分享。",
+    parameters: {
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: { type: "string", description: "插件名称（显示在插件台，如「电商运营」）" },
+        description: { type: "string", description: "插件一句话说明（可选）" },
+      },
+    },
+  },
+};
+
 /** READ-PROG：读取当前对话产物全文——产物只住在对话内存里，改之前先取最新全文 */
 const READ_CURRENT_PROGRAM_SCHEMA = {
   type: "function",
@@ -488,7 +553,8 @@ const GENERATE_MEDIA_SCHEMA = {
         referenceAssets: {
           type: "array",
           items: { type: "string" },
-          description: "参考素材地址列表（可选）",
+          description:
+            "参考素材列表（可选）。必须传当前工作区的资产地址（/api/v2/files/content?assetId=...&workspaceId=... 或 asset://），优先直接用用户消息附件里的 media.url；不要传 127.0.0.1 静态服务地址、本地文件路径或临时截图。",
         },
       },
     },
@@ -659,7 +725,7 @@ const RUN_CODE_SCHEMA = {
   function: {
     name: "run_code",
     description:
-      "写一段代码并立即执行（一次成型，省去“写文件→run_command→读文件”三趟）。脚本落在工作区 .xiaoluo-code/ 临时文件里，经同一条命令审批门 + 沙箱跑一次；成功即清理，失败保留脚本路径供排查。适合计算、批量处理、验证小逻辑；要长驻/多轮交互请用 run_command。",
+      "写一段代码并立即执行（一次成型，省去“写文件→run_command→读文件”三趟）。脚本落在工作区 .xiaoluo-code/ 临时文件里，经同一条命令审批门 + 沙箱跑一次；成功即清理，失败保留脚本路径供排查。适合计算、批量处理、验证小逻辑；要同一进程里连续试算/保留变量用 code_mode，要驱动交互式 CLI 用 run_command。",
     parameters: {
       type: "object",
       required: ["code"],
@@ -668,6 +734,24 @@ const RUN_CODE_SCHEMA = {
         language: { type: "string", enum: ["javascript", "python", "powershell", "bash"], description: "脚本语言（可选，默认 javascript）" },
         cwd: { type: "string", description: "工作目录（可选，相对工作区）" },
         timeoutMs: { type: "number", description: "超时毫秒（可选，默认 120000）" },
+      },
+    },
+  },
+};
+
+const CODE_MODE_SCHEMA = {
+  type: "function",
+  function: {
+    name: "code_mode",
+    description:
+      "长驻代码会话：同一个 REPL 里连续执行 JavaScript/Python 小段，变量、导入和计算状态跨调用保留。首次调用自动在编程会话仓库根开一个会话，之后复用；换语言会重开会话。适合连续试算、解析数据、验证函数；跑测试/构建/安装依赖用 run_command，不要用这个。",
+    parameters: {
+      type: "object",
+      required: ["code"],
+      properties: {
+        code: { type: "string", description: "本次要执行的代码（完整、不要截断）" },
+        language: { type: "string", enum: ["javascript", "python"], description: "会话语言（可选，默认 javascript；换语言会重开会话）" },
+        close: { type: "boolean", description: "执行完关闭会话（可选，默认 false；不用了记得关）" },
       },
     },
   },
@@ -806,6 +890,17 @@ const DEBATE_IDEAS_SCHEMA = {
           items: { type: "string" },
           description: "自定义视角列表（2-4 个，可选）",
         },
+        mode: {
+          type: "string",
+          enum: ["viewpoints", "roles"],
+          description: "可选：viewpoints=多视角碰撞；roles=角色间辩论+投票+主持人冲突裁决",
+        },
+        roles: {
+          type: "array",
+          items: { type: "string" },
+          description: "roles 模式的角色列表（2-4 个，如 researcher/coder/reviewer 或自定义角色名）",
+        },
+        vote: { type: "boolean", description: "roles 模式是否进行角色投票（默认 true）" },
       },
     },
   },
@@ -975,6 +1070,69 @@ const REPO_MAP_SCHEMA = {
         depth: { type: "number", description: "递归深度，默认 3，上限 5" },
         refresh: { type: "boolean", description: "跳过缓存强制重扫（怀疑地图过期时）" },
       },
+    },
+  },
+};
+
+const RENDER_SCREENSHOT_SCHEMA = {
+  type: "function",
+  function: {
+    name: "render_screenshot",
+    description:
+      "服务端无头浏览器截图（不依赖桌面客户端）：用本机 Chrome/Edge 打开 http(s) 网页、工作区里的 HTML 文件，或本轮 write_code 产出的对话代码产物（file 直接给产物路径即可，服务端自动临时落盘），按指定视口截图并附到下一步让模型直接看图；同时回传页面 console 报错。适合验收 Web / Three.js / Canvas 页面的构图、版式、光色与渲染结果。本地 HTML 可直接给 file（自动起临时静态服务）；已起服务就给 url。截图保存在工作区 renders/ 下，可多轮“改 → 截 → 看图 → 再改”。",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "要截图的 http(s) 地址（与 file 二选一；已起服务用这个，支持 ?query）" },
+        file: { type: "string", description: "HTML 文件相对路径，如 index.html、demo/index.html?clean=1，或本轮 write_code 产出的产物路径（与 url 二选一）" },
+        width: { type: "number", description: "视口宽度（CSS 像素，默认 1280，范围 200-2400）" },
+        height: { type: "number", description: "视口高度（CSS 像素，默认 800，范围 200-3600；竖屏参考图可设成同比例如 924×2034）" },
+        waitMs: { type: "number", description: "页面 load 后额外等待毫秒（默认 1200，范围 0-15000）；WebGL/动画/远程库加载慢时加到 3000-6000" },
+        format: { type: "string", enum: ["jpeg", "png"], description: "截图格式（默认 jpeg，体积小；需要无损像素分析时用 png）" },
+        label: { type: "string", description: "截图文件名标签（可选，如 ref-v1、final；便于多轮对比找图）" },
+      },
+    },
+  },
+};
+
+const VERIFY_PREVIEW_SCHEMA = {
+  type: "function",
+  function: {
+    name: "verify_preview",
+    description:
+      "服务端无头浏览器页面行为验证（不依赖桌面客户端）：打开 http(s) 地址、工作区 HTML 或本轮 write_code 产出的对话产物，按顺序执行点击/输入/按键/断言步骤，返回每步 pass/fail、页面文本断言详情与 console 报错——用作「功能可用：…」类验收项的实测证据（静态截图/源码不算）。交付带交互的网页（待办、记账、筛选、表单、计算器…）后，按验收标准的功能点写 steps 跑一遍自检；passed=false 就按失败 detail 修完再跑，直到 passed=true。",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "要验证的 http(s) 地址（与 file 二选一）" },
+        file: { type: "string", description: "HTML 文件相对路径，或本轮 write_code 产出的产物路径（自动临时落盘）" },
+        width: { type: "number", description: "视口宽度（默认 430，范围 200-2400）" },
+        height: { type: "number", description: "视口高度（默认 900，范围 200-3600）" },
+        waitMs: { type: "number", description: "页面 load 后额外等待毫秒（默认 1200）" },
+        steps: {
+          type: "array",
+          description: "按顺序执行的步骤（最多 30 步）",
+          items: {
+            type: "object",
+            properties: {
+              action: {
+                type: "string",
+                enum: ["click", "fill", "select", "press", "assertText", "assertNotText", "assertVisible", "wait"],
+                description: "动作：click 点击；fill 输入；select 选下拉项；press 按键（value 如 Enter）；assertText/assertNotText 检查文本；assertVisible 元素可见；wait 等待",
+              },
+              selector: { type: "string", description: "CSS 选择器（优先于 text）" },
+              text: { type: "string", description: "按可见文本/aria-label/title/placeholder 模糊定位元素；assert 类动作可作为期望文本" },
+              value: { type: "string", description: "fill/select 的输入值；press 的按键名（默认 Enter）" },
+              expected: { type: "string", description: "assertText/assertNotText 要检查的文本" },
+              waitMs: { type: "number", description: "步骤后等待毫秒（默认 120）" },
+              timeoutMs: { type: "number", description: "元素/断言等待超时（默认 1000）" },
+              label: { type: "string", description: "步骤说明（回传结果时带上）" },
+            },
+            required: ["action"],
+          },
+        },
+      },
+      required: ["steps"],
     },
   },
 };
@@ -1277,8 +1435,14 @@ export interface ChatToolCapabilities {
   memoryEnabled?: boolean;
   /** 本机程序落盘（deploy_program；deploy 口传入即开） */
   deployEnabled?: boolean;
+  /** 发布插件到插件台（publish_plugin；宿主实现 publishPlugin 口才注册） */
+  publishPluginEnabled?: boolean;
   /** 视觉/操作口（inspect_screen / operate_ui / read_browser_dom / navigate_browser） */
   visionEnabled?: boolean;
+  /** 服务端网页截图口（render_screenshot；无头 Chrome，不依赖桌面客户端） */
+  renderEnabled?: boolean;
+  /** 页面行为验证口（verify_preview；RenderPort.verifyPreview 可用才注册） */
+  renderVerifyEnabled?: boolean;
   /** 整桌控制口（desktop_screenshot / desktop_operate；受老板那个开关管，开关关着宿主不声明这一口） */
   desktopEnabled?: boolean;
   /** 桌面控件语义口（desktop_inspect；只读枚举不过闸门那个开关） */ // UIA-CAPS
@@ -1297,6 +1461,12 @@ export interface ChatToolCapabilities {
   fuzzyFindEnabled?: boolean;
   /** 代码直跑（run_code；需要文件写入口 + 命令口同时可用） */
   runCodeEnabled?: boolean;
+  /** 软件适配器（app_bridge；控制 FreeCAD / Blender 等已注册软件） */
+  appBridgeEnabled?: boolean;
+  /** 统一能力发现（discover_capabilities；宿主实现 discoverCapabilities 口才注册） */
+  capabilityDiscoveryEnabled?: boolean;
+  /** 协作板通信（collab_board；默认开启，宿主显式 false 才关闭） */
+  collabBoardEnabled?: boolean;
 }
 
 /**
@@ -1368,7 +1538,7 @@ const SUBAGENT_SCHEMA = {  type: "function",
   function: {
     name: "dispatch_subagent",
     description:
-      "派出研究子 Agent：给它一句明确任务，它自己读文件/搜代码，返回结论（含文件与行号）。适合「需要翻很多文件才能回答、又不想把全文塞进本线程」的调研。单个任务用 task；多件互不依赖的调研用 tasks（最多 3 个，并行跑、结果合并回流）。canWrite=true 才允许它小范围改文件（宿主开启写权限时生效，且它必须自己先读过再写）；并行批次只支持只读任务。",
+      "派出研究子 Agent：给它一句明确任务，它自己读文件/搜代码，返回结论（含文件与行号）。适合「需要翻很多文件才能回答、又不想把全文塞进本线程」的调研。单个任务用 task；多件互不依赖的调研用 tasks（最多 3 个，并行跑、结果合并回流）。canWrite=true 才允许它小范围改文件（宿主开启写权限时生效，且它必须自己先读过再写）；可写任务默认串行，只有同时给出互不重叠的 writeScopes 时才并行，每个子 Agent 只能写自己那段范围。",
     parameters: {
       type: "object",
       properties: {
@@ -1380,6 +1550,11 @@ const SUBAGENT_SCHEMA = {  type: "function",
         },
         maxSteps: { type: "number", description: "每个子 Agent 的步数上限（默认 12，最多 20）" },
         canWrite: { type: "boolean", description: "允许子 Agent 写文件（默认 false，纯研究）；只有宿主开了子 Agent 写权限才生效" },
+        writeScopes: {
+          type: "array",
+          items: { type: "array", items: { type: "string" } },
+          description: "与 tasks 一一对应的写入范围（文件或目录前缀）。可写任务要并行时必须给；范围重叠会自动退回串行，子 Agent 越界写入会被拒绝",
+        },
         role: {
           type: "string",
           enum: ["researcher", "coder", "reviewer", "coordinator"],
@@ -1407,6 +1582,82 @@ const TOOL_SEARCH_SCHEMA = {
   },
 };
 
+const COLLAB_BOARD_SCHEMA = {
+  type: "function",
+  function: {
+    name: "collab_board",
+    description:
+      "多 Agent / 子 Agent 协作板：记录定向留言、产物交接（handoff）或升级给老板拍板（escalation），并读取指定角色收件箱。派发子 Agent 前后用它把交接物和阻塞点写清楚，避免多人协作只靠上下文口头传递；协作板随线程存档并可被宿主持久化恢复。",
+    parameters: {
+      type: "object",
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["post", "read", "view"], description: "post=写消息；read=读收件箱；view=看最近协作板" },
+        kind: { type: "string", enum: ["note", "handoff", "escalation"], description: "post 时的消息类型" },
+        to: {
+          type: "string",
+          enum: ["coordinator", "researcher", "coder", "reviewer", "boss", "all"],
+          description: "收件角色 / 老板 / 全体",
+        },
+        from: {
+          type: "string",
+          enum: ["coordinator", "researcher", "coder", "reviewer"],
+          description: "发件角色，默认 coordinator",
+        },
+        text: { type: "string", description: "消息正文、交接说明或升级原因" },
+        artifactRef: { type: "string", description: "可选：交接产物引用（文件路径、卡片 id、产物链接等）" },
+        unreadOnly: { type: "boolean", description: "read 是否只看未读，默认 true" },
+        ack: { type: "boolean", description: "read 是否标记已读回执，默认 false" },
+        limit: { type: "number", description: "返回条数上限，默认 8" },
+      },
+    },
+  },
+};
+
+const DISCOVER_CAPABILITIES_SCHEMA = {
+  type: "function",
+  function: {
+    name: "discover_capabilities",
+    description:
+      "按任务目标检索当前工作区可见的全部统一能力（技能 Skill / 智能体 Agent / 工作流 Workflow / 应用 App / 插件 Plugin / 软件适配器 Adapter 等），返回最匹配的能力、命中理由和下一步用法。老板问「有没有能做 XX 的能力/插件/工作流/智能体」「这个任务该用什么能力」时先查再答，别凭印象猜；结果是确定性关键词匹配，命中后再按提示 load_skill 或转到对应入口。",
+    parameters: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: { type: "string", description: "任务目标或要做的事（留空则浏览全部可用能力）" },
+        kinds: {
+          type: "array",
+          items: {
+            type: "string",
+            enum: ["skill", "agent", "workflow", "app", "plugin", "tool", "adapter", "model-provider"],
+          },
+          description: "可选：只看某几类能力",
+        },
+        limit: { type: "number", description: "最多返回几个，默认 8（上限 10）" },
+      },
+    },
+  },
+};
+
+const APP_BRIDGE_SCHEMA = {
+  type: "function",
+  function: {
+    name: "app_bridge",
+    description:
+      "调用已注册的开源软件适配器（FreeCAD、Blender、Inkscape 等）。先 action=list 查看当前机器上真正可用的软件与工具；再用 action=call 传 adapter/tool/args 执行。只允许适配器声明的结构化操作，不是任意 shell；软件未安装时会在 list 里标明不可用。",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["list", "call"], description: "list=查可用软件与工具；call=执行具体工具" },
+        adapter: { type: "string", description: "适配器 id（call 时必填，来自 list）" },
+        tool: { type: "string", description: "工具名（call 时必填，来自 list）" },
+        args: { type: "object", description: "工具参数对象（call 时按 list 里的 inputSchema 传）" },
+      },
+      required: ["action"],
+    },
+  },
+};
+
 const CONTEXT_METER_SCHEMA = {
   type: "function",
   function: {
@@ -1423,6 +1674,7 @@ export function buildChatToolSchemas(caps: ChatToolCapabilities): unknown[] {
   if (caps.debateEnabled !== false) schemas.push(DEBATE_IDEAS_SCHEMA);
   if (caps.memoryEnabled) schemas.push(ADD_MEMORY_SCHEMA);
   if (caps.deployEnabled) schemas.push(DEPLOY_PROGRAM_SCHEMA);
+  if (caps.publishPluginEnabled) schemas.push(PUBLISH_PLUGIN_SCHEMA);
   if (caps.webSearchEnabled) schemas.push(WEB_SEARCH_SCHEMA);
   if (caps.fsEnabled) schemas.push(READ_FILE_SCHEMA, LIST_DIR_SCHEMA, WRITE_FILE_SCHEMA, GREP_FILES_SCHEMA, FIND_FILES_SCHEMA, PACKAGE_PROGRAM_SCHEMA, EDIT_FILE_SCHEMA, APPLY_PATCH_SCHEMA);
   // 模糊找文件（第 7.7 项）：宿主实现了索引才注册，别给模型一个空能力
@@ -1430,6 +1682,11 @@ export function buildChatToolSchemas(caps: ChatToolCapabilities): unknown[] {
   if (caps.fsOpsEnabled) schemas.push(MOVE_FILE_SCHEMA, DELETE_FILE_SCHEMA);
   if (caps.subagentEnabled) schemas.push(SUBAGENT_SCHEMA);
   schemas.push(QUERY_LEDGER_SCHEMA, TODO_WRITE_SCHEMA, LOCATE_LOCAL_SERVICE_SCHEMA, TOOL_SEARCH_SCHEMA, CONTEXT_METER_SCHEMA);
+  // 统一能力发现：宿主实现了能力注册表检索口才注册，别给模型一个查不到东西的假入口
+  if (caps.capabilityDiscoveryEnabled) schemas.push(DISCOVER_CAPABILITIES_SCHEMA);
+  if (caps.collabBoardEnabled !== false) schemas.push(COLLAB_BOARD_SCHEMA);
+  // 软件适配器：默认注册，list 自己会说明本机装了什么、缺什么
+  if (caps.appBridgeEnabled !== false) schemas.push(APP_BRIDGE_SCHEMA);
 
 const LOAD_SKILL_SCHEMA = {
   type: "function",
@@ -1486,12 +1743,16 @@ const SAVE_SKILL_SCHEMA = {
   if (caps.commandEnabled) schemas.push(RUN_COMMAND_SCHEMA);
   // 代码直跑（第 7.8 A 档）：要同时有写入口和执行口，缺一个就跑不起来
   if (caps.runCodeEnabled) schemas.push(RUN_CODE_SCHEMA);
+  // 长驻代码会话要同时有 REPL 会话口与写入口（脚本要落盘）
+  if (caps.interactiveEnabled && caps.fsEnabled) schemas.push(CODE_MODE_SCHEMA);
   // 交互会话：宿主没实现 startSession/writeSession 就完全不注册，免得小逻学着用一个不存在的口
   if (caps.interactiveEnabled) schemas.push(WRITE_STDIN_SCHEMA);
   if (caps.sessionListEnabled) schemas.push(LIST_SESSIONS_SCHEMA);
   if (caps.serviceEnabled) schemas.push(START_SERVICE_SCHEMA, STOP_SERVICE_SCHEMA, SERVICE_STATUS_SCHEMA, SETUP_SERVICE_SCHEMA);
   if (caps.gitEnabled) schemas.push(GIT_SCHEMA);
   if (caps.visionEnabled) schemas.push(INSPECT_SCREEN_SCHEMA, OPERATE_UI_SCHEMA, READ_BROWSER_DOM_SCHEMA, NAVIGATE_BROWSER_SCHEMA);
+  if (caps.renderEnabled) schemas.push(RENDER_SCREENSHOT_SCHEMA);
+  if (caps.renderVerifyEnabled) schemas.push(VERIFY_PREVIEW_SCHEMA);
   // 整桌截屏/键鼠要开关，控件语义枚举不要：分两口注册，关着开关也留一条能看清桌面上有什么的路
   if (caps.desktopEnabled) schemas.push(DESKTOP_SCREENSHOT_SCHEMA, DESKTOP_OPERATE_SCHEMA);
   if (caps.uiaEnabled) schemas.push(DESKTOP_INSPECT_SCHEMA);

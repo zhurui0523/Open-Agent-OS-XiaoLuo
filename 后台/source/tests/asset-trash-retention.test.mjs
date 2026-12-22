@@ -8,13 +8,13 @@ async function source(path) {
   return readFile(new URL(path, root), "utf8");
 }
 
-test("recycle-bin assets expire after 72 hours", async () => {
+test("recycle-bin assets expire after 30 days", async () => {
   const [policy, cleanup] = await Promise.all([
     source("app/lib/asset-trash-policy.ts"),
     source("app/lib/asset-trash-cleanup.ts"),
   ]);
 
-  assert.match(policy, /ASSET_TRASH_RETENTION_HOURS = 72/);
+  assert.match(policy, /ASSET_TRASH_RETENTION_DAYS = 30/);
   assert.match(policy, /timestamp \+ ASSET_TRASH_RETENTION_MS/);
   assert.match(cleanup, /lte\(assets\.trashedAt, cutoff\)/);
   assert.match(cleanup, /delete\(assets\)\.where\(inArray\(assets\.id, assetIds\)\)/);
@@ -47,7 +47,7 @@ test("the recycle-bin UI explains retention and shows a countdown", async () => 
     source("app/globals.css"),
   ]);
 
-  assert.match(component, /回收站文件保留 \{ASSET_TRASH_RETENTION_HOURS\} 小时/);
+  assert.match(component, /回收站文件保留 \{ASSET_TRASH_RETENTION_DAYS\} 天/);
   assert.match(component, /永久删除后无法恢复/);
   assert.match(component, /assetTrashRemainingLabel\(asset\.trashedAt\)/);
   assert.match(component, /自动删除时间/);

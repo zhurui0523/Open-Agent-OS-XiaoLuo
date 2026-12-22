@@ -38,6 +38,7 @@ import {
   MessageCircleQuestion,
   MessagesSquare,
   Package,
+  Paperclip,
   Play,
   CheckCircle2,
   Circle,
@@ -54,6 +55,7 @@ import {
   Quote,
 } from "lucide-react";
 import type { ModelConnection, ModelInputConstraints } from "../types";
+import type { WorkGoalContract } from "../lib/work-goal-contract";
 import { modelSupportsVision } from "../lib/model-vision";
 import { isChatEndpointKind } from "../lib/model-endpoints";
 import { MarkdownLite } from "../xiaoluo-brain/components/chat/markdown-lite";
@@ -76,11 +78,23 @@ import {
   type WireCompletion,
 } from "../xiaoluo-brain/lib/brain/llm-wire";
 import { buildPreviewDocument, isPreviewable, PREVIEW_SANDBOX } from "../xiaoluo-brain/lib/brain/preview";
+import { moveQueuedItem } from "../xiaoluo-brain/lib/brain/turn-queue";
+import {
+  parseCapabilityAction,
+  runCapabilityAction,
+  stripInjectedPrompt,
+} from "../xiaoluo-brain/lib/brain/capability-actions";
+import {
+  projectBrainRun,
+  type BrainRunSnapshot,
+} from "../lib/brain-run-projection";
 import type { CodeArtifact, ServiceRunInfo, SetupServicePayload, SetupServiceResult, StdinSessionResult } from "../xiaoluo-brain/lib/brain/types";
 /** 交付卡数据（deploy_program / package_program 落盘凭据） */
 interface DeliveryMeta {
   mode: "deploy" | "package";
   dir: string;
+  /** 本机绝对路径（宿主上报时显示，解决“文件到底在哪”） */
+  path?: string;
   fileCount: number;
   entryFile?: string;
   installHint?: string;
@@ -173,7 +187,7 @@ interface XiaoLuoDesktopBridge {
   runCommand: (payload: { command: string; cwd?: string; timeoutMs?: number; approved?: boolean }) => Promise<XiaoLuoDesktopCommandResult>;
   cancelCommands?: () => Promise<{ ok?: boolean }>;
   manageService: (payload: { action: "start" | "stop" | "status" | "setup" | "setups"; command?: string; ttlMs?: number; cwd?: string; id?: string; approved?: boolean; kind?: string; name?: string; port?: number; path?: string; database?: string }) => Promise<XiaoLuoDesktopServiceResult>;
-  deployProgram: (payload: { name?: string; files: { path: string; content: string }[]; entryFile?: string }) => Promise<{ dir?: string; fileCount?: number; error?: string }>;
+  deployProgram: (payload: { name?: string; files: { path: string; content: string }[]; entryFile?: string }) => Promise<{ dir?: string; path?: string; fileCount?: number; error?: string }>;
   mcpAction: (payload: { action: string; server?: string; tool?: string; arguments?: Record<string, unknown>; uri?: string }) => Promise<{ servers?: { name: string; ok?: boolean; error?: string; tools?: { rawName: string; description: string; inputSchema?: Record<string, unknown> }[] }[]; resources?: { server?: string; uri?: string; name?: string; description?: string; mimeType?: string }[]; ok?: boolean; text?: string; error?: string; uri?: string }>;
   fetchLocal: (payload: { url: string }) => Promise<{ ok?: boolean; status?: number; contentType?: string; text?: string; error?: string }>;
   openExternal?: (payload: { url: string }) => Promise<{ ok?: boolean }>;
@@ -257,7 +271,7 @@ function DiffBlock({ oldText, newText }: { oldText: string; newText: string }) {
   const oldLines = oldText.split("\n").slice(0, 12);
   const newLines = newText.split("\n").slice(0, 12);
   return (
-    <div style={{ border: "1px solid #e5e7eb", borderRadius: 8, overflow: "hidden", marginTop: 4, fontSize: 11, fontFamily: "ui-monospace, monospace" }}>
+    <div style={{ border: "1px solid #e9e9f0", borderRadius: 8, overflow: "hidden", marginTop: 4, fontSize: 11, fontFamily: "ui-monospace, monospace" }}>
       {oldLines.map((l, i) => (
         <div key={"o" + i} style={{ background: "#fef2f2", color: "#b91c1c", padding: "1px 8px", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>- {l}</div>
       ))}
@@ -276,11 +290,13 @@ import type { ChatMessage } from "../xiaoluo-brain/lib/brain/types";
 /** 宿主（对话器底部输入条）驱动面板的句柄 */
 export interface BrainPanelHandle {
   /** 发送正文；attachments 由面板物化进工作区 uploads/ 后随正文注入【附件】段 */
-  send: (text: string, attachments?: ChatAttachmentRef[]) => void;
+  send: (text: string, attachments?: ChatAttachmentRef[], workContract?: WorkGoalContract) => void;
   /** 停止当前回合（中止 Agent + 杀在途命令 + 释放反问挂起） */
   stop: () => void;
   /** QUEUE-TURN：移除指定排队中的待发送任务 */
   removeQueued?: (id: number) => void;
+  /** QUEUE-TURN：调整排队顺序（delta=-1 提前一位，+1 推后一位） */
+  moveQueued?: (id: number, delta: -1 | 1) => void;
   /** STEER-GUIDE：执行中插话引导——不等当前任务结束，下一个工具步前立即注入 */
   steer?: (text: string) => void;
 }
@@ -294,8 +310,62 @@ export interface ChatAttachmentRef {
   previewUrl?: string;
 }
 
+/** 待发送回合：发送时先入队，当前回合结束后按序自动派发 */
+type QueuedTurn = {
+  id: number;
+  text: string;
+  media: ChatUserMediaRef[];
+  imageParts: Array<{ mimeType: string; dataUrl: string }>;
+  /** 普通工作任务目标合同：轮到这条发送时一并交给内核做正式验收 */
+  workContract?: WorkGoalContract;
+};
+
+const QUEUE_STORE_PREFIX = "xiaoluo-brain-queue:";
+
+/** 队列持久化：刷新/切页签不丢待发送任务；坏数据直接丢弃，不影响对话 */
+function readQueuedTurns(key: string): QueuedTurn[] {
+  try {
+    const raw = localStorage.getItem(QUEUE_STORE_PREFIX + key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is QueuedTurn => Boolean(item && typeof item === "object"))
+      .map((item, index) => {
+        const rawContract = (item as { workContract?: unknown }).workContract;
+        const workContract =
+          rawContract &&
+          typeof rawContract === "object" &&
+          typeof (rawContract as WorkGoalContract).goal === "string" &&
+          Array.isArray((rawContract as WorkGoalContract).acceptance)
+            ? (rawContract as WorkGoalContract)
+            : undefined;
+        return {
+          id: typeof item.id === "number" ? item.id : index + 1,
+          text: typeof item.text === "string" ? item.text : "",
+          media: Array.isArray(item.media) ? item.media : [],
+          imageParts: Array.isArray(item.imageParts) ? item.imageParts : [],
+          ...(workContract ? { workContract } : {}),
+        };
+      })
+      .filter((item) => item.text.trim());
+  } catch {
+    return [];
+  }
+}
+
+function writeQueuedTurns(key: string, items: QueuedTurn[]): void {
+  try {
+    localStorage.setItem(QUEUE_STORE_PREFIX + key, JSON.stringify(items));
+  } catch {
+    /* 附件过大/存储满：放弃持久化，队列仍在本页内存里可用 */
+  }
+}
+
 interface XiaoluoBrainPanelProps {
   canvasId: string;
+  /** 当前工作任务会话 id：每个任务一条独立小逻对话，不再按画布共用 */
+  taskId?: string;
   models: ModelConnection[];
   /** 五模态生成直派口（画布节点执行），由对话器宿主注入 */
   onGenerateMedia?: ChatAdapters["generateMedia"];
@@ -315,6 +385,8 @@ interface XiaoluoBrainPanelProps {
   permissionMode?: "default" | "auto" | "full";
   /** 最新代码产物/预览上报口（画布独立结果面板） */
   onBrainResult?: (snapshot: BrainResultSnapshot) => void;
+  /** 运行投影上报口：AI Brain 四个页签与右侧对话共用同一份事实 */
+  onRunSnapshot?: (snapshot: BrainRunSnapshot | null) => void;
   /** 程序库一键上画布（画布⇄代码）：宿主把程序产物变成画布节点 */
   onPinProgram?: (p: { name: string; entry: string; artifact: NonNullable<BrainResultSnapshot["artifact"]> }) => void;
   /** 时间线事件跳转：打开“小逻结果”面板并定位到指定 Tab */
@@ -354,7 +426,7 @@ function ThinkBlock({ text, defaultOpen }: { text: string; defaultOpen?: boolean
           border: "none",
           cursor: "pointer",
           fontSize: 12,
-          color: "#6b7280",
+          color: "#726f80",
         }}
       >
         <Brain size={13} />
@@ -366,7 +438,7 @@ function ThinkBlock({ text, defaultOpen }: { text: string; defaultOpen?: boolean
           style={{
             padding: "0 10px 8px",
             fontSize: 12,
-            color: "#6b7280",
+            color: "#726f80",
             whiteSpace: "pre-wrap",
             lineHeight: 1.7,
           }}
@@ -442,6 +514,7 @@ todo_write: "列计划",
   load_skill: "加载技能",
   save_skill: "沉淀技能",
   install_plugin: "装插件",
+  publish_plugin: "发布插件",
   edit_file: "改文件",
   query_ledger: "查账本",
   llm_interrupted: "中断",
@@ -488,7 +561,7 @@ function PreviewFileCard({
     <div
       key={msg.id}
       style={{
-        border: "1px solid #e5e7eb",
+        border: "1px solid #e9e9f0",
         borderRadius: 12,
         background: "#fff",
         overflow: "hidden",
@@ -504,17 +577,17 @@ function PreviewFileCard({
           padding: "8px 12px",
           fontSize: 13,
           fontWeight: 600,
-          background: "#fafafa",
+          background: "#fafafb",
           borderBottom: "1px solid #eef0f3",
         }}
       >
-        <FileCode size={14} color="#4f46e5" />
+        <FileCode size={14} color="#733ee4" />
         <span>预览</span>
         <span
           style={{
             fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
             fontWeight: 400,
-            color: "#4b5563",
+            color: "#565463",
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
@@ -530,7 +603,7 @@ function PreviewFileCard({
               key={f.path}
               type="button"
               onClick={() => onOpenResult?.()}
-              title="到结果面板查看该文件"
+              title="到工作台查看该文件"
               style={{
                 display: "flex",
                 gap: 6,
@@ -546,9 +619,9 @@ function PreviewFileCard({
                 textAlign: "left",
               }}
             >
-              <FileText size={12} style={{ flexShrink: 0, color: "#9ca3af" }} />
+              <FileText size={12} style={{ flexShrink: 0, color: "#a2a0ae" }} />
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.path}</span>
-              <span style={{ marginLeft: "auto", flexShrink: 0, color: "#9ca3af" }}>
+              <span style={{ marginLeft: "auto", flexShrink: 0, color: "#a2a0ae" }}>
                 {f.language} · {f.content.length} 字符
               </span>
             </button>
@@ -556,11 +629,11 @@ function PreviewFileCard({
         </div>
       ) : null}
       {onOpenResult ? (
-        <div style={{ display: "flex", gap: 8, padding: "8px 12px", borderTop: "1px solid #eef0f3", background: "#fafafa" }}>
+        <div style={{ display: "flex", gap: 8, padding: "8px 12px", borderTop: "1px solid #eef0f3", background: "#fafafb" }}>
           <button
             type="button"
             onClick={() => onOpenResult()}
-            style={{ padding: "2px 10px", borderRadius: 999, border: "1px solid #c7d2fe", background: "#eef2ff", color: "#4f46e5", fontSize: 12, cursor: "pointer" }}
+            style={{ padding: "2px 10px", borderRadius: 999, border: "1px solid #ded2fa", background: "#f0ecfc", color: "#733ee4", fontSize: 12, cursor: "pointer" }}
           >
             代码与预览
           </button>
@@ -591,7 +664,7 @@ function TimelineEvent({
   const time = new Date(msg.createdAt).toLocaleTimeString("zh-CN", { hour12: false });
   return (
     <div style={{ display: "flex", gap: 8, padding: "3px 0", fontSize: 12.5, alignItems: "flex-start" }}>
-      <span style={{ color: ok ? "#4f46e5" : "#dc2626", display: "inline-flex", marginTop: 2 }}>
+      <span style={{ color: ok ? "#733ee4" : "#dc2626", display: "inline-flex", marginTop: 2 }}>
         <Icon size={14} />
       </span>
       <div style={{ flex: 1, minWidth: 0 }}>
@@ -612,7 +685,17 @@ function TimelineEvent({
             textAlign: "left",
           }}
         >
-          <span style={{ fontWeight: 600, flexShrink: 0 }}>{verb}</span>
+          <span
+            style={{
+              fontWeight: 600,
+              minWidth: 0,
+              overflowWrap: "anywhere",
+              whiteSpace: verb.length > 16 ? "normal" : "nowrap",
+              flexShrink: verb.length > 16 ? 1 : 0,
+            }}
+          >
+            {verb}
+          </span>
           {meta.target ? (
             <span
               style={{
@@ -626,11 +709,11 @@ function TimelineEvent({
               {meta.target}
             </span>
           ) : null}
-          <span style={{ color: "#9ca3af", flexShrink: 0, marginLeft: "auto" }}>{time}</span>
+          <span style={{ color: "#a2a0ae", flexShrink: 0, marginLeft: "auto" }}>{time}</span>
         </button>
         {/* TIMELINE-CLEAN-EMPTY：明细区为空（无文件/输出/按钮）时不渲染，去掉空灰框 */}
         {open && (meta.testReport || meta.spillPath || meta.files?.length || meta.output || meta.detail || ((tool === "write_code" || tool === "preview_code") && onOpenResult)) ? (
-          <div style={{ marginTop: 4, padding: "6px 8px", background: "#f8fafc", borderRadius: 8, border: "1px solid #eef0f3" }}>
+          <div style={{ marginTop: 4, padding: "6px 8px", background: "#fafafc", borderRadius: 8, border: "1px solid #eef0f3" }}>
             {meta.testReport || meta.spillPath ? (
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 4 }}>
                 {meta.testReport ? (
@@ -648,14 +731,14 @@ function TimelineEvent({
             {meta.files?.length ? (
               <div>
                 {meta.files.map((f) => (
-                  <div key={f.path} style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", color: "#4b5563" }}>
-                    {f.path} <span style={{ color: "#9ca3af" }}>· {f.language} · {f.chars} 字符</span>
+                  <div key={f.path} style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", color: "#565463" }}>
+                    {f.path} <span style={{ color: "#a2a0ae" }}>· {f.language} · {f.chars} 字符</span>
                   </div>
                 ))}
               </div>
             ) : null}
             {meta.output || meta.detail ? (
-              <div style={{ marginTop: meta.files?.length ? 4 : 0, whiteSpace: "pre-wrap", color: "#4b5563", maxHeight: 140, overflow: "auto" }}>
+              <div style={{ marginTop: meta.files?.length ? 4 : 0, whiteSpace: "pre-wrap", color: "#565463", maxHeight: 140, overflow: "auto" }}>
                 {meta.output || meta.detail}
               </div>
             ) : null}
@@ -663,7 +746,7 @@ function TimelineEvent({
               <button
                 type="button"
                 onClick={() => onOpenResult()}
-                style={{ marginTop: 6, padding: "2px 10px", borderRadius: 999, border: "1px solid #c7d2fe", background: "#eef2ff", color: "#4f46e5", fontSize: 12, cursor: "pointer" }}
+                style={{ marginTop: 6, padding: "2px 10px", borderRadius: 999, border: "1px solid #ded2fa", background: "#f0ecfc", color: "#733ee4", fontSize: 12, cursor: "pointer" }}
               >
                 查看代码
               </button>
@@ -672,7 +755,7 @@ function TimelineEvent({
               <button
                 type="button"
                 onClick={() => onOpenResult()}
-                style={{ marginTop: 6, padding: "2px 10px", borderRadius: 999, border: "1px solid #c7d2fe", background: "#eef2ff", color: "#4f46e5", fontSize: 12, cursor: "pointer" }}
+                style={{ marginTop: 6, padding: "2px 10px", borderRadius: 999, border: "1px solid #ded2fa", background: "#f0ecfc", color: "#733ee4", fontSize: 12, cursor: "pointer" }}
               >
                 打开预览
               </button>
@@ -711,7 +794,7 @@ function StepGroup({ msgs, defaultOpen }: { msgs: ChatUIMessage[]; defaultOpen?:
           border: "none",
           cursor: "pointer",
           fontSize: 12,
-          color: "#6b7280",
+          color: "#726f80",
           textAlign: "left",
         }}
       >
@@ -721,7 +804,7 @@ function StepGroup({ msgs, defaultOpen }: { msgs: ChatUIMessage[]; defaultOpen?:
           <span
             style={{
               flex: 1,
-              color: "#9ca3af",
+              color: "#a2a0ae",
               overflow: "hidden",
               textOverflow: "ellipsis",
               whiteSpace: "nowrap",
@@ -742,7 +825,7 @@ function StepGroup({ msgs, defaultOpen }: { msgs: ChatUIMessage[]; defaultOpen?:
               onClick={() => setExpandedIdx(expandedIdx === idx ? null : idx)}
               style={{
                 fontSize: 12,
-                color: "#6b7280",
+                color: "#726f80",
                 cursor: "pointer",
                 whiteSpace: expandedIdx === idx ? "pre-wrap" : "nowrap",
                 overflow: "hidden",
@@ -760,11 +843,13 @@ function StepGroup({ msgs, defaultOpen }: { msgs: ChatUIMessage[]; defaultOpen?:
 
 export function XiaoluoBrainPanel({
   canvasId,
+  taskId,
   models,
   onGenerateMedia,
   selectedModelId,
   sendRef,
   onBrainResult,
+  onRunSnapshot,
   onOpenResult,
   onPinProgram,
   externalItems,
@@ -780,7 +865,6 @@ export function XiaoluoBrainPanel({
   const [askDraft, setAskDraft] = useState("");
   // 统一对话流能力同步：大脑消息也提供 复制/引用（与 intent 消息一致的反馈态）
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [quotedBrainId, setQuotedBrainId] = useState<string | null>(null);
   const copyBrainText = (content: string, id: string) => {
     void copyTextToClipboard(content).then((ok) => {
       if (!ok) return;
@@ -788,36 +872,6 @@ export function XiaoluoBrainPanel({
       window.setTimeout(() => setCopiedId((v) => (v === id ? null : v)), 1500);
     });
   };
-  const brainActions = (
-    id: string,
-    content: string,
-    role: "user" | "assistant",
-    align: "left" | "right",
-  ) => (
-    <div
-      className="brain-msg-actions"
-      style={{ display: "flex", gap: 4, justifyContent: align === "right" ? "flex-end" : "flex-start" }}
-    >
-      <button
-        type="button"
-        className="message-copy-btn"
-        title="复制内容"
-        onClick={() => copyBrainText(content, id)}
-      >
-        {copiedId === id ? (
-          <>
-            <Check size={12} />
-            <span>已复制</span>
-          </>
-        ) : (
-          <>
-            <Copy size={12} />
-            <span>复制</span>
-          </>
-        )}
-      </button>
-    </div>
-  );
 
   const brainModels = useMemo(
     () =>
@@ -1057,6 +1111,43 @@ export function XiaoluoBrainPanel({
     return {
       callLLM,
       generateMedia: onGenerateMedia,
+      /** 发布插件到插件台：把最近一次代码产物发到 /api/v2/packages/from-artifact 安装 */
+      publishPlugin: async (req) => {
+        const resp = await fetch('/api/v2/packages/from-artifact', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(workspaceId ? { 'x-workspace-id': workspaceId } : {}),
+          },
+          body: JSON.stringify({
+            name: req.name,
+            description: req.description?.trim() || `由小逻生成的插件：${req.name}`,
+            workspaceId: workspaceId || undefined,
+            files: req.artifact.files.map((f) => ({ path: f.path, content: f.content })),
+            entryFile: req.artifact.entryFile,
+          }),
+        });
+        const data = (await resp.json().catch(() => ({}))) as {
+          error?: string;
+          issues?: string[];
+          packageKey?: string;
+          version?: string;
+          name?: string;
+          entryPath?: string;
+          message?: string;
+        };
+        if (!resp.ok) {
+          const issues = Array.isArray(data.issues) && data.issues.length ? `（${data.issues.join('；')}）` : '';
+          throw new Error(`${data.error ?? '插件发布失败'}${issues}`);
+        }
+        return {
+          packageKey: data.packageKey ?? '',
+          version: data.version ?? '1.0.0',
+          name: data.name ?? req.name,
+          entryPath: data.entryPath ?? req.artifact.entryFile ?? 'index.html',
+          message: data.message ?? '插件已安装',
+        };
+      },
       /** 网页抓取：走服务端 /api/v2/brain/browse（SSRF 防护在服务端） */
       vision: desktop?.browserAction
         ? {
@@ -1546,7 +1637,7 @@ export function XiaoluoBrainPanel({
               entryFile: artifact.entryFile,
             });
             if (res.error) throw new Error(res.error);
-            return { dir: res.dir ?? "", fileCount: res.fileCount ?? artifact.files.length };
+            return { dir: res.dir ?? "", path: res.path, fileCount: res.fileCount ?? artifact.files.length };
           }
         : undefined,
       /** MCP 外部工具：桌面主进程托管 stdio 服务器（工作区 mcp.json）；无桌面通道则不接入 */
@@ -1601,47 +1692,113 @@ export function XiaoluoBrainPanel({
       permissionMode,
       model: effectiveModel?.id ?? "brain",
     };
-  }, [canvasId, effectiveModel, capabilityCatalog, onGenerateMedia, mcpTools, permissionMode]);
+  }, [canvasId, effectiveModel, capabilityCatalog, onGenerateMedia, mcpTools, permissionMode, workspaceId]);
 
   /** 对话存档走服务端（同源 /api/v2/chat），任务档案暂留 localStorage */
-  const chatStore = useMemo(() => new HttpChatStore({ base: "" }), []);
+  // 早期 AI Brain 页签只拿到 canvasId，按 canvas 起过一条线程；现在统一按 taskId。
+  // 首次加载时把旧 canvas 线程快照并入当前 task 线程，同一任务不再出现两份对话。
+  const chatStore = useMemo(
+    () =>
+      new HttpChatStore({
+        base: "",
+        legacyConversationId:
+          taskId && canvasId && taskId !== canvasId ? `brain-${canvasId}` : undefined,
+      }),
+    [taskId, canvasId],
+  );
 
-  // 分叉（P2）：branchCid = 当前分支对话 id，null = 主干（brain-<canvasId>）。
-  // 换画布必须回主干，否则 A 画布的分支会挂在 B 画布上。
-  const [branchCid, setBranchCid] = useState<string | null>(null);
-  const [forkBusy, setForkBusy] = useState(false);
-  const [forkError, setForkError] = useState("");
-  useEffect(() => {
-    setBranchCid(null);
-    setForkError("");
-  }, [canvasId]);
-
-  const brain = useChatAgent(branchCid ?? "brain-" + canvasId, adapters, {
+  const brain = useChatAgent("brain-" + (taskId || canvasId), adapters, {
     store: chatStore,
   });
 
-  const forkCurrentConversation = useCallback(async () => {
-    setForkBusy(true);
-    setForkError("");
-    try {
-      setBranchCid(await brain.forkConversation());
-    } catch (e) {
-      setForkError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setForkBusy(false);
-    }
-  }, [brain]);
   const busy = brain.phase === "thinking";
   useEffect(() => {
     onBusyChange?.(busy);
   }, [busy, onBusyChange]);
 
+  // SINGLE-SOURCE：AI Brain 不得再读 canvasNodes / RegistryEvents；统一消费本轮对话投影。
+  const runSnapshot = useMemo(
+    () => projectBrainRun(brain.messages, brain.phase, brain.lastTurn),
+    [brain.messages, brain.phase, brain.lastTurn],
+  );
+  useEffect(() => {
+    onRunSnapshot?.(runSnapshot);
+  }, [runSnapshot, onRunSnapshot]);
+  useEffect(
+    () => () => {
+      onRunSnapshot?.(null);
+    },
+    [onRunSnapshot],
+  );
+
+  const brainActions = (
+    id: string,
+    content: string,
+    role: "user" | "assistant",
+    align: "left" | "right",
+  ) => (
+    <div
+      className="brain-msg-actions"
+      style={{ display: "flex", gap: 4, justifyContent: align === "right" ? "flex-end" : "flex-start" }}
+    >
+      <button
+        type="button"
+        className="message-copy-btn"
+        title="复制内容"
+        onClick={() => copyBrainText(content, id)}
+      >
+        {copiedId === id ? (
+          <>
+            <Check size={12} />
+            <span>已复制</span>
+          </>
+        ) : (
+          <>
+            <Copy size={12} />
+            <span>复制</span>
+          </>
+        )}
+      </button>
+      {role === "assistant" && onQuoteText ? (
+        <button
+          type="button"
+          className="message-copy-btn"
+          title="就这条回答继续追问"
+          onClick={() => onQuoteText(content, id, role)}
+        >
+          <Quote size={12} />
+          <span>追问</span>
+        </button>
+      ) : null}
+    </div>
+  );
+
   // QUEUE-TURN：执行中任务队列——忙时发送先入队，回合一结束自动派发队首（新回合按序接续）
-  const [queuedTurns, setQueuedTurns] = useState<
-    Array<{ id: number; text: string; media: ChatUserMediaRef[]; imageParts: Array<{ mimeType: string; dataUrl: string }> }>
-  >([]);
+  const queueKey = taskId || canvasId;
+  const [queuedTurns, setQueuedTurns] = useState<QueuedTurn[]>(() => readQueuedTurns(queueKey));
   const queueSeqRef = useRef(0);
   const queueDispatchingRef = useRef(false);
+  const queueHydratedRef = useRef(false);
+
+  // 切任务/刷新：把该会话自己的待发送队列取回来；先关掉写回，防空的初始态把存档覆盖掉
+  useEffect(() => {
+    queueHydratedRef.current = false;
+    setQueuedTurns(readQueuedTurns(queueKey));
+    const timer = window.setTimeout(() => {
+      queueHydratedRef.current = true;
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [queueKey]);
+  // 队列增删改后落盘（同一会话跨刷新/切页签保留）
+  useEffect(() => {
+    if (!queueHydratedRef.current) return;
+    writeQueuedTurns(queueKey, queuedTurns);
+  }, [queueKey, queuedTurns]);
+  // 持久化回来的 id 可能比当前计数器大：续号从最大值往后走，避免重复 id
+  useEffect(() => {
+    queueSeqRef.current = queuedTurns.reduce((max, item) => Math.max(max, item.id), queueSeqRef.current);
+  }, [queuedTurns]);
+
   // 队列上报宿主：展示文本剥掉注入段（附件/引用/记忆），只剩老板原话
   useEffect(() => {
     onQueueChange?.(
@@ -1669,7 +1826,7 @@ export function XiaoluoBrainPanel({
     setQueuedTurns((prev) => prev.slice(1));
     void (async () => {
       try {
-        await brain.send(next.text, [], next.media, next.imageParts.length ? next.imageParts : undefined);
+        await brain.send(next.text, [], next.media, next.imageParts.length ? next.imageParts : undefined, next.workContract);
       } finally {
         queueDispatchingRef.current = false;
       }
@@ -1697,20 +1854,21 @@ export function XiaoluoBrainPanel({
       },
       // QUEUE-TURN：移除指定排队任务（宿主输入条「等待发送」清单的 × 按钮）
       removeQueued: (id: number) => setQueuedTurns((prev) => prev.filter((q) => q.id !== id)),
+      // QUEUE-TURN：排队重排（Codex 式 reorder；只换位置，不改内容）
+      moveQueued: (id: number, delta: -1 | 1) =>
+        setQueuedTurns((prev) => moveQueuedItem(prev, id, delta)),
       // STEER-GUIDE：忙时插话——入 steerQueue，下一个工具步之前以「老板中途补充」注入
       steer: (text: string) => {
         const value = text.trim();
         if (!value || !busy) return;
         brain.steer(value);
       },
-      send: (text: string, attachments?: ChatAttachmentRef[]) => {
+      send: (text: string, attachments?: ChatAttachmentRef[], workContract?: WorkGoalContract) => {
         const value = text.trim();
         if (!value) return;
         void (async () => {
-          // 附件物化：抓内容 URL → base64 落工作区 uploads/ → 注入【附件】段（二进制不塞正文）
-          const block = attachments?.length ? await materializeAttachments(attachments) : "";
-          const full = value + block;
-          // 气泡直接渲染素材本体：把附件映射成可播放/可查看的媒体引用
+          // 能力创建/导入统一在对话器完成：命中指令时直接走能力 API，不进入普通模型对话
+          const capabilityAction = parseCapabilityAction(value, attachments ?? []);
           const media: ChatUserMediaRef[] = (attachments ?? []).map((a) => ({
             kind:
               a.kind === "image" || a.kind === "video" || a.kind === "audio" || a.kind === "text"
@@ -1719,6 +1877,27 @@ export function XiaoluoBrainPanel({
             url: resolveAssetContentUrl(a.previewUrl ?? a.uri),
             name: a.name,
           }));
+          if (capabilityAction && !busy) {
+            const recentContext = brain.messages
+              .filter((message) => message.kind === "user" || message.kind === "assistant")
+              .slice(-6)
+              .map((message) => `${message.kind === "user" ? "用户" : "小逻"}：${String(message.content ?? "").slice(0, 600)}`)
+              .join("\n");
+            void brain.runLocalAction({
+              text: stripInjectedPrompt(value) || "导入 Package",
+              media,
+              run: () =>
+                runCapabilityAction({
+                  workspaceId,
+                  action: capabilityAction,
+                  recentContext,
+                }),
+            });
+            return;
+          }
+          // 附件物化：抓内容 URL → base64 落工作区 uploads/ → 注入【附件】段（二进制不塞正文）
+          const block = attachments?.length ? await materializeAttachments(attachments) : "";
+          const full = value + block;
           // 图片附件：服务端从 Asset Kernel 取字节 → dataUrl 随消息直传模型（不依赖浏览器二次抓内容 URL）
           const imageParts: Array<{ mimeType: string; dataUrl: string }> = [];
           for (const a of (attachments ?? []).filter((x) => x.kind === "image").slice(0, 3)) {
@@ -1740,10 +1919,13 @@ export function XiaoluoBrainPanel({
           }
           if (busy) {
             // QUEUE-TURN：执行中不打断，进等待队列，当前轮结束后按序自动作为新回合派发
-            setQueuedTurns((prev) => [...prev, { id: ++queueSeqRef.current, text: full, media, imageParts }]);
+            setQueuedTurns((prev) => [
+              ...prev,
+              { id: ++queueSeqRef.current, text: full, media, imageParts, ...(workContract ? { workContract } : {}) },
+            ]);
             return;
           }
-          await brain.send(full, [], media, imageParts.length ? imageParts : undefined);
+          await brain.send(full, [], media, imageParts.length ? imageParts : undefined, workContract);
         })();
       },
     };
@@ -1791,7 +1973,19 @@ export function XiaoluoBrainPanel({
     if (liveUrl && liveIdx >= artifactIdx) {
       preview = { srcDoc: "", sandbox: PREVIEW_SANDBOX, title: "本地服务 " + liveUrl, url: liveUrl };
     }
-    return { artifact, preview };
+    // 工作台“执行”分区要的是本轮真实用量：从对话里的 load_skill 事件取，别再看画布节点。
+    const usageSkills = new Set<string>();
+    for (const message of brain.messages) {
+      if (message.kind !== "status" || message.meta?.tool !== "load_skill") continue;
+      const target = typeof message.meta?.target === "string" ? message.meta.target.trim() : "";
+      if (target) usageSkills.add(target);
+    }
+    const agents = brain.messages.some((message) => message.kind === "user") ? 1 : 0;
+    return {
+      artifact,
+      preview,
+      runUsage: { agents, skills: [...usageSkills], tools: [] },
+    };
   }, [brain.messages]);
 
   useEffect(() => {
@@ -1846,11 +2040,15 @@ export function XiaoluoBrainPanel({
     };
     items.forEach((m) => {
       if (m.kind === "status") {
+        // 断点提示由回合末的“断点记录”卡承担，时间线上不再重复一遍
+        if (m.meta?.tool === "next_step_hint") return;
         // 结构化事件（带 tool meta）单独成时间线行；纯旁白进折叠组
         if (m.meta && typeof m.meta.tool === "string") {
           flush(false);
           out.push(
-            <TimelineEvent key={m.id} msg={m} defaultOpen={m.id === lastEventId} onOpenResult={onOpenResult} />,
+            <div key={"rail-" + m.id} data-rail-index={railIndexById.get(m.id)}>
+              <TimelineEvent key={m.id} msg={m} defaultOpen={m.id === lastEventId} onOpenResult={onOpenResult} />
+            </div>,
           );
           return;
         }
@@ -1858,33 +2056,149 @@ export function XiaoluoBrainPanel({
         return;
       }
       flush(false);
-      out.push(renderMessage(m, turnRunning));
+      out.push(
+        <div key={"rail-" + m.id} data-rail-index={railIndexById.get(m.id)}>
+          {renderMessage(m, turnRunning)}
+        </div>,
+      );
     });
     flush(true);
     return out;
   };
 
-  /** 对话流回合：老板消息（灰底气泡+时间）+ 小逻回复（处理摘要+结构化内容），一问一答清晰分层 */
+  /** 终态但模型没有最终答复时的兜底收尾卡：按真实事件列完成/未完成/产物，不冒充模型回复。 */
+  const ClosingSummary = ({ run }: { run: BrainRunSnapshot }) => {
+    const done = run.steps.filter((step) => step.status === "complete");
+    const left = run.steps.filter((step) => step.status !== "complete");
+    const artifacts = run.artifacts.slice(0, 4);
+    return (
+      <div
+        style={{
+          border: "1px solid #fde68a",
+          background: "#fffbeb",
+          borderRadius: 12,
+          padding: "10px 12px",
+          display: "flex",
+          flexDirection: "column",
+          gap: 6,
+          fontSize: 12,
+          color: "#713f12",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, color: "#92400e" }}>
+          断点记录
+          <span style={{ fontWeight: 400, color: "#a16207" }}>{run.statusLabel}</span>
+        </div>
+        <div style={{ color: "#a16207", lineHeight: 1.5 }}>
+          系统按真实运行记录整理，未完成的部分已经保留。
+        </div>
+        {done.length ? (
+          <div style={{ lineHeight: 1.6 }}>
+            <b>已完成：</b>
+            {done.map((step) => step.title).join("；")}
+          </div>
+        ) : null}
+        {left.length ? (
+          <div style={{ lineHeight: 1.6 }}>
+            <b>未完成：</b>
+            {left.map((step) => step.title).join("；")}
+          </div>
+        ) : null}
+        {artifacts.length ? (
+          <div style={{ lineHeight: 1.6 }}>
+            <b>产物：</b>
+            {artifacts.map((artifact) => artifact.title).join("；")}
+          </div>
+        ) : null}
+        <div style={{ color: "#92400e", lineHeight: 1.6 }}>
+          {run.status === "budget"
+            ? "下一步：系统会接着从断点跑；也可以点「继续」立刻再推一轮。"
+            : run.status === "incomplete"
+              ? "下一步：系统会接着从断点续跑；也可以点「继续」立刻再推一轮。"
+              : "下一步：本轮被手动中断，断点保留；点「继续」从这里接着做。"}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 2 }}>
+          <span style={{ color: "#92400e" }}>
+            下一步要做：
+            {run.steps.find((step) => step.status !== "complete")?.title || "接着推进未完成的部分"}
+          </span>
+          <button
+            type="button"
+            onClick={() => void brain.send("继续")}
+            style={{
+              border: "1px solid #f59e0b",
+              background: "#fff",
+              color: "#92400e",
+              borderRadius: 6,
+              padding: "2px 10px",
+              fontSize: 12,
+              cursor: "pointer",
+              fontWeight: 600,
+              marginLeft: "auto",
+            }}
+          >
+            继续
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  /** 对话流回合：按 turnId 分组，同一回合内遇到新的老板消息再拆一组（保留 steer 的顺序），
+   *  迟到消息按 turnId 插回所属回合，不再按“最后一条用户消息”硬挂到新回合下面。 */
   const renderItems = () => {
-    const groups: Array<{ key: string; startTs: number; user?: ChatUIMessage; items: ChatUIMessage[] }> = [];
+    const groups: Array<{ key: string; startTs: number; turnId: number; user?: ChatUIMessage; items: ChatUIMessage[] }> = [];
+    let currentTurn = -1;
     brain.messages.forEach((m) => {
+      const tid = typeof m.turnId === "number" ? m.turnId : currentTurn;
       if (m.kind === "user") {
-        groups.push({ key: m.id, startTs: m.createdAt, user: m, items: [] });
-        return;
+        const last = groups[groups.length - 1];
+        if (!last || tid !== currentTurn || last.user) {
+          groups.push({ key: `turn-${tid}-${m.id}`, startTs: m.createdAt, turnId: tid, user: m, items: [] });
+        } else {
+          last.user = m;
+        }
+      } else {
+        const last = groups[groups.length - 1];
+        if (!last || tid !== currentTurn) {
+          groups.push({ key: `turn-${tid}-${m.id}`, startTs: m.createdAt, turnId: tid, items: [m] });
+        } else {
+          last.items.push(m);
+        }
       }
-      if (!groups.length) groups.push({ key: "pre-" + m.id, startTs: m.createdAt, items: [] });
-      groups[groups.length - 1].items.push(m);
+      currentTurn = tid;
     });
     const lastIdx = groups.length - 1;
     const turnEntries = groups.map((g, gi) => {
       const steps = g.items.filter((x) => x.kind === "status" && x.meta && typeof x.meta.tool === "string").length;
       const running = busy && gi === lastIdx;
+      const currentRun = gi === lastIdx ? runSnapshot : null;
+      // 历史回合没有 currentRun：若该回合被模型报错打断，不能笼统标成「已完成」
+      const groupInterrupted = g.items.some(
+        (x) => x.kind === "status" && x.meta?.tool === "llm_interrupted",
+      );
+      const completionLabel = running
+        ? "进行中"
+        : currentRun?.hasTask
+          ? currentRun.statusLabel
+          : groupInterrupted
+            ? "已中断"
+            : "已完成";
+      const completionColor =
+        completionLabel === "已完成"
+          ? "#16a34a"
+          : completionLabel === "进行中"
+            ? "#733ee4"
+            : "#d97706";
       const userText = g.user ? g.user.content.split("\n\n【附件】")[0] : "";
       const node = (
         <div key={g.key} className="brain-turn" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {g.user ? (
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}>
-              <div style={{ background: "#333338", color: "#fff", borderRadius: 14, padding: "10px 14px", maxWidth: "94%" }}>
+            <div
+              data-rail-index={railIndexById.get(g.user.id)}
+              style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2 }}
+            >
+              <div style={{ background: "#f0ecfc", color: "#17161c", borderRadius: 16, padding: "10px 14px", maxWidth: "94%" }}>
               {/* 【附件】段是给 Agent 取文件用的技术文本，界面不展示 */}
               {/* MEDIA-FIRST：素材（图片/视频/音频等）在上，文字在下，中间拉开间距更易读 */}
               {g.user.media?.length ? (
@@ -1919,10 +2233,10 @@ export function XiaoluoBrainPanel({
                         <iframe
                           src={m.url}
                           title={m.name}
-                          style={{ width: "100%", height: 140, border: "1px solid #e5e7eb", borderRadius: 8, background: "#fff" }}
+                          style={{ width: "100%", height: 140, border: "1px solid #e9e9f0", borderRadius: 8, background: "#fff" }}
                         />
                       ) : (
-                        <span style={{ fontSize: 12, color: "rgba(255,255,255,0.75)" }}>
+                        <span style={{ fontSize: 12, color: "#726f80" }}>
                           {m.name}
                         </span>
                       )}
@@ -1937,8 +2251,31 @@ export function XiaoluoBrainPanel({
               ) : null}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 6, paddingRight: 2 }}>
+                {brain.revertReady && !busy && g.turnId > 1 ? (
+                    <button
+                      type="button"
+                      title="回滚到这一轮之前：这一轮及之后的对话会被截掉，回到提问前的状态"
+                      onClick={() => {
+                        if (!window.confirm(`回滚到第 ${g.turnId} 轮之前？这一轮及之后的对话会被截掉。`)) return;
+                        void brain.revertToTurn(g.turnId).catch((e: unknown) => {
+                          window.alert(e instanceof Error ? e.message : "回合回滚失败");
+                        });
+                      }}
+                      style={{
+                        border: "1px solid #e9e9f0",
+                        background: "#fff",
+                        color: "#726f80",
+                        borderRadius: 6,
+                        padding: "2px 6px",
+                        fontSize: 11,
+                        cursor: "pointer",
+                      }}
+                    >
+                      回滚到此前
+                    </button>
+                  ) : null}
                 {brainActions(g.user.id, userText, "user", "right")}
-                <span style={{ fontSize: 11, color: "#9ca3af" }}>
+                <span style={{ fontSize: 11, color: "#a2a0ae" }}>
                   {new Date(g.user.createdAt).toLocaleTimeString("zh-CN", { hour12: false })}
                 </span>
               </div>
@@ -1950,48 +2287,68 @@ export function XiaoluoBrainPanel({
                 <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "#8a8f98" }}>
                   {steps > 0 ? <span>已处理 {steps} 步</span> : null}
                   {running ? (
-                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "#4f46e5" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: "#733ee4" }}>
                       <LoaderCircle size={11} className="spin" /> 进行中
                     </span>
                   ) : (
-                    <span style={{ color: "#16a34a" }}>已完成</span>
+                    <span style={{ color: completionColor }}>
+                      {completionLabel}
+                    </span>
                   )}
                 </div>
               ) : null}
               {renderGroupItems(g.items, running)}
+              {currentRun &&
+              gi === lastIdx &&
+              !running &&
+              (currentRun.status === "incomplete" ||
+                currentRun.status === "budget" ||
+                currentRun.status === "interrupted") ? (
+                <ClosingSummary run={currentRun} />
+              ) : null}
             </div>
           ) : null}
         </div>
       );
-      return { ts: g.startTs, node };
+      return { ts: g.startTs, key: g.key, node };
     });
     // 统一对话流：外部消息（快速问答/专业生成）与大脑回合按时间戳严格混排
     const extEntries = (externalItems ?? []).map((e) => ({
       ts: e.createdAt,
-      node: <div key={"ext-" + e.id}>{e.node}</div>,
+      key: "ext-" + e.id,
+      node: (
+        <div key={"ext-" + e.id} data-rail-index={railIndexById.get("ext-" + e.id)}>
+          {e.node}
+        </div>
+      ),
     }));
-    return [...turnEntries, ...extEntries].sort((a, b) => a.ts - b.ts).map((x) => x.node);
+    return [...turnEntries, ...extEntries].sort((a, b) => a.ts - b.ts).map((entry) => entry.node);
   };
 
   /** 规划卡：todo_write 的任务清单（进度条+逐项状态），老板实时看到小逻走到哪了 */
   const PlanCard = ({
     m,
     running = false,
+    todosOverride,
   }: {
     m: ChatUIMessage;
     running?: boolean;
+    /** 本轮真实产物/事件推断后的清单：只覆盖最新一张计划卡，历史卡保留原始快照 */
+    todosOverride?: PlanTodoItem[];
   }) => {
-    const todos = (m.meta?.todos ?? []) as PlanTodoItem[];
+    const todos = todosOverride?.length
+      ? todosOverride
+      : ((m.meta?.todos ?? []) as PlanTodoItem[]);
     if (!todos.length) return null;
     const done = todos.filter((t) => t.status === "complete").length;
     return (
       <div
         key={m.id}
         style={{
-          border: "1px solid #e5e7eb",
+          border: "1px solid #e9e9f0",
           borderRadius: 12,
           padding: 12,
-          background: "#fafafa",
+          background: "#fafafb",
           display: "flex",
           flexDirection: "column",
           gap: 6,
@@ -1999,11 +2356,11 @@ export function XiaoluoBrainPanel({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, color: "#374151" }}>
-          <ListTodo size={14} style={{ color: "#4f46e5" }} />
+          <ListTodo size={14} style={{ color: "#733ee4" }} />
           执行计划
-          <span style={{ fontWeight: 400, color: "#9ca3af", fontSize: 12 }}>{done}/{todos.length}</span>
+          <span style={{ fontWeight: 400, color: "#a2a0ae", fontSize: 12 }}>{done}/{todos.length}</span>
           <span style={{ flex: 1, height: 4, borderRadius: 999, background: "#eef0f3", overflow: "hidden" }}>
-            <span style={{ display: "block", height: "100%", width: Math.round((done / todos.length) * 100) + "%", background: "#4f46e5" }} />
+            <span style={{ display: "block", height: "100%", width: Math.round((done / todos.length) * 100) + "%", background: "#733ee4" }} />
           </span>
         </div>
         {todos.map((t) => (
@@ -2011,13 +2368,13 @@ export function XiaoluoBrainPanel({
             {t.status === "complete" ? (
               <CheckCircle2 size={13} style={{ color: "#16a34a", flexShrink: 0 }} />
             ) : t.status === "in_progress" && running ? (
-              <LoaderCircle size={13} className="spin" style={{ color: "#4f46e5", flexShrink: 0 }} />
+              <LoaderCircle size={13} className="spin" style={{ color: "#733ee4", flexShrink: 0 }} />
             ) : (
               <Circle size={13} style={{ color: "#d1d5db", flexShrink: 0 }} />
             )}
             <span
               style={{
-                color: t.status === "complete" ? "#9ca3af" : t.status === "in_progress" && running ? "#4f46e5" : "#374151",
+                color: t.status === "complete" ? "#a2a0ae" : t.status === "in_progress" && running ? "#733ee4" : "#374151",
                 textDecoration: t.status === "complete" ? "line-through" : "none",
               }}
             >
@@ -2039,10 +2396,10 @@ export function XiaoluoBrainPanel({
       <div
         key={m.id}
         style={{
-          border: "1px solid #e5e7eb",
+          border: "1px solid #e9e9f0",
           borderRadius: 12,
           padding: 12,
-          background: "#fafafa",
+          background: "#fafafb",
           display: "flex",
           flexDirection: "column",
           gap: 6,
@@ -2050,9 +2407,9 @@ export function XiaoluoBrainPanel({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600, color: "#374151" }}>
-          <Icon size={14} style={{ color: "#4f46e5" }} />
+          <Icon size={14} style={{ color: "#733ee4" }} />
           {isPkg ? "组包交付完成" : "已部署到本机"}
-          <span style={{ fontWeight: 400, color: "#9ca3af", fontSize: 12 }}>{d.fileCount} 个文件</span>
+          <span style={{ fontWeight: 400, color: "#a2a0ae", fontSize: 12 }}>{d.fileCount} 个文件</span>
         </div>
         <div
           style={{
@@ -2065,23 +2422,34 @@ export function XiaoluoBrainPanel({
             wordBreak: "break-all",
           }}
         >
-          {d.dir}
+          {d.path || d.dir}
         </div>
-        {d.entryFile ? <div style={{ color: "#6b7280", fontSize: 12 }}>入口文件：{d.entryFile}</div> : null}
-        {d.installHint ? <div style={{ color: "#6b7280", fontSize: 12 }}>安装依赖：{d.installHint}</div> : null}
-        {d.runHint ? <div style={{ color: "#6b7280", fontSize: 12 }}>运行方式：{d.runHint}</div> : null}
+        {d.path && d.path !== d.dir ? (
+          <div style={{ color: "#a2a0ae", fontSize: 11, fontFamily: "ui-monospace, Consolas, monospace" }}>
+            工作区相对路径：{d.dir}
+          </div>
+        ) : null}
+        {d.entryFile ? <div style={{ color: "#726f80", fontSize: 12 }}>入口文件：{d.entryFile}</div> : null}
+        {d.installHint ? <div style={{ color: "#726f80", fontSize: 12 }}>安装依赖：{d.installHint}</div> : null}
+        {d.runHint ? <div style={{ color: "#726f80", fontSize: 12 }}>运行方式：{d.runHint}</div> : null}
         {d.warnings?.length ? (
           <div style={{ color: "#dc2626", fontSize: 12, display: "flex", gap: 4, alignItems: "flex-start" }}>
             <AlertTriangle size={12} style={{ marginTop: 2, flexShrink: 0 }} />
             <span>{d.warnings.join("；")}</span>
           </div>
         ) : null}
-        <div style={{ color: "#9ca3af", fontSize: 12 }}>
-          产物在本机小逻工作区内；让小逻继续装依赖 / 起服务 / 探活即可。
+        <div style={{ color: "#a2a0ae", fontSize: 12 }}>
+          {d.mode === "deploy" ? "工作目录已锁定：后续命令与相对文件路径默认在这里，不用再找。" : "产物在本机小逻工作区内；让小逻继续装依赖 / 起服务 / 探活即可。"}
         </div>
       </div>
     );
   };
+
+  const latestPlanId = useMemo(
+    () =>
+      [...brain.messages].reverse().find((message) => message.kind === "plan-card")?.id,
+    [brain.messages],
+  );
 
   const renderMessage = (m: ChatUIMessage, running = false) => {
     switch (m.kind) {
@@ -2091,9 +2459,11 @@ export function XiaoluoBrainPanel({
             <div
               style={{
                 maxWidth: "80%",
-                padding: "8px 12px",
-                borderRadius: 12,
-                background: "#eef2ff",
+                padding: "10px 14px",
+                borderRadius: 16,
+                background: "#f0ecfc",
+                color: "#17161c",
+                lineHeight: 1.6,
                 whiteSpace: "pre-wrap",
                 fontSize: 13,
               }}
@@ -2132,7 +2502,7 @@ export function XiaoluoBrainPanel({
               {body ? (
                 <div
                   className="brain-bubble"
-                  style={{ background: "#f4f5f7", borderRadius: 14, padding: "10px 14px", maxWidth: "94%" }}
+                  style={{ background: "#f0eff4", borderRadius: 16, padding: "10px 14px", maxWidth: "94%" }}
                 >
                   <MarkdownLite text={body} />
                 </div>
@@ -2163,10 +2533,10 @@ export function XiaoluoBrainPanel({
           <div
             key={m.id}
             style={{
-              border: "1px solid #e5e7eb",
+              border: "1px solid #e9e9f0",
               borderRadius: 12,
               padding: 12,
-              background: "#fafafa",
+              background: "#fafafb",
               fontSize: 13,
             }}
           >
@@ -2176,7 +2546,7 @@ export function XiaoluoBrainPanel({
                 href={result.assetUrl}
                 target="_blank"
                 rel="noreferrer"
-                style={{ color: "#4f46e5", wordBreak: "break-all" }}
+                style={{ color: "#733ee4", wordBreak: "break-all" }}
               >
                 查看结果资产
               </a>
@@ -2205,8 +2575,29 @@ export function XiaoluoBrainPanel({
             onOpenResult={onOpenResult}
           />
         );
-      case "plan-card":
-        return <PlanCard key={m.id} m={m} running={running} />;
+      case "plan-card": {
+        const inferredTodos: PlanTodoItem[] | undefined =
+          m.id === latestPlanId && runSnapshot.steps.length
+            ? runSnapshot.steps.map((step) => ({
+                id: step.id,
+                content: step.title,
+                status:
+                  step.status === "complete"
+                    ? "complete"
+                    : step.status === "running"
+                      ? "in_progress"
+                      : "pending",
+              }))
+            : undefined;
+        return (
+          <PlanCard
+            key={m.id}
+            m={m}
+            running={running}
+            todosOverride={inferredTodos}
+          />
+        );
+      }
       case "delivery-card":
         return <DeliveryCard key={m.id} m={m} />;
       case "ask-card":
@@ -2214,10 +2605,10 @@ export function XiaoluoBrainPanel({
           <div
             key={m.id}
             style={{
-              border: "1px solid #e5e7eb",
+              border: "1px solid #e9e9f0",
               borderRadius: 12,
               padding: 12,
-              background: "#fafafa",
+              background: "#fafafb",
               display: "flex",
               flexDirection: "column",
               gap: 8,
@@ -2235,7 +2626,7 @@ export function XiaoluoBrainPanel({
                     style={{
                       padding: "6px 12px",
                       borderRadius: 999,
-                      border: "1px solid #c7d2fe",
+                      border: "1px solid #ded2fa",
                       background: "#fff",
                       cursor: busy ? "default" : "pointer",
                       fontSize: 13,
@@ -2272,7 +2663,7 @@ export function XiaoluoBrainPanel({
                   type="button"
                   disabled={busy}
                   onClick={() => brain.answerAsk({ skipped: true })}
-                  style={{ fontSize: 12, color: "#6b7280", background: "none", border: "none", cursor: "pointer" }}
+                  style={{ fontSize: 12, color: "#726f80", background: "none", border: "none", cursor: "pointer" }}
                 >
                   跳过
                 </button>
@@ -2291,10 +2682,145 @@ export function XiaoluoBrainPanel({
 
   // 消息从上往下排；新消息到来时自动滚到最底
   const listRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLElement>(null);
+  const jumpLockRef = useRef(false);
+  const scrollbarTimerRef = useRef<number | undefined>(undefined);
+  const [activeTurn, setActiveTurn] = useState(0);
+  const [hoveredRail, setHoveredRail] = useState<{
+    id: string;
+    left: number;
+    top: number;
+  } | null>(null);
+  const railAnchors = useMemo(() => {
+    const raw = brain.messages
+      .filter((m) => m.kind !== "status" || (m.meta && typeof m.meta.tool === "string"))
+      .map((m) => {
+        const content = m.content
+          .split("\n\n【附件】")[0]
+          .replace(/\s+/g, " ")
+          .trim();
+        const text = content.slice(0, 28);
+        let label = text || "消息";
+        if (m.kind === "user") label = text || "你的消息";
+        else if (m.kind === "assistant") label = text || "小逻回复";
+        else if (m.kind === "status") label = text || "执行步骤";
+        else if (m.kind === "plan-card") label = "任务规划";
+        else if (m.kind === "code-card") label = "代码卡";
+        else if (m.kind === "preview-card") label = "预览卡";
+        else if (m.kind === "media-card") label = "媒体结果";
+        else if (m.kind === "ask-card") label = "反问";
+        else if (m.kind === "delivery-card") label = "交付结果";
+        const time = new Intl.DateTimeFormat("zh-CN", {
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }).format(new Date(m.createdAt));
+        return {
+          id: m.id,
+          ts: m.createdAt,
+          label,
+          preview: content.slice(0, 150),
+          time,
+          attachments: (m.media ?? []).map((item) => item.name).filter(Boolean),
+        };
+      });
+    const ext = (externalItems ?? []).map((item) => ({
+      id: "ext-" + item.id,
+      ts: item.createdAt,
+      label: "外部消息",
+      preview: "",
+      time: "",
+      attachments: [] as string[],
+    }));
+    return [...raw, ...ext]
+      .sort((a, b) => a.ts - b.ts)
+      .map((item, index) => ({ ...item, index }));
+  }, [brain.messages, externalItems]);
+  const railIndexById = useMemo(
+    () => new Map(railAnchors.map((anchor) => [anchor.id, anchor.index])),
+    [railAnchors],
+  );
+
+  useEffect(() => {
+    setActiveTurn(Math.max(0, railAnchors.length - 1));
+  }, [railAnchors.length]);
+
+  // 定位条本身只露一屏，但内部可滚动；聊天滚动时把当前段带回可视区
+  useEffect(() => {
+    const rail = railRef.current;
+    const dot = rail?.querySelectorAll<HTMLElement>(".brain-chat-dot")[activeTurn];
+    if (!rail || !dot) return;
+    const railRect = rail.getBoundingClientRect();
+    const dotRect = dot.getBoundingClientRect();
+    if (dotRect.top < railRect.top || dotRect.bottom > railRect.bottom) {
+      rail.scrollTop = Math.max(
+        0,
+        rail.scrollTop + dotRect.top - railRect.top - railRect.height / 2 + dotRect.height / 2,
+      );
+    }
+  }, [activeTurn, railAnchors.length]);
+
+  const showRailPreview = (id: string, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    setHoveredRail({
+      id,
+      left: Math.max(12, Math.min(rect.right + 10, window.innerWidth - 312)),
+      top: Math.max(84, Math.min(rect.top - 8, window.innerHeight - 190)),
+    });
+  };
+  const revealScrollbar = () => {
+    const el = listRef.current;
+    if (!el) return;
+    el.classList.add("is-scrolling");
+    if (scrollbarTimerRef.current) window.clearTimeout(scrollbarTimerRef.current);
+    scrollbarTimerRef.current = window.setTimeout(() => {
+      el.classList.remove("is-scrolling");
+    }, 700);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (scrollbarTimerRef.current) window.clearTimeout(scrollbarTimerRef.current);
+    };
+  }, []);
+
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [brain.messages.length, busy, externalItems?.length]);
+
+  const syncActiveTurn = () => {
+    revealScrollbar();
+    const el = listRef.current;
+    if (!el || jumpLockRef.current) return;
+    const nodes = el.querySelectorAll<HTMLElement>("[data-rail-index]");
+    let current = 0;
+    nodes.forEach((node) => {
+      const offset = node.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      if (offset <= 16) current = Number(node.dataset.railIndex ?? 0);
+    });
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 2) {
+      current = Math.max(0, railAnchors.length - 1);
+    }
+    setActiveTurn((prev) => (prev === current ? prev : current));
+  };
+
+  const jumpToTurn = (index: number) => {
+    const el = listRef.current;
+    const target = el?.querySelector<HTMLElement>(`[data-rail-index="${index}"]`);
+    if (!el || !target) return;
+    const offset = target.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    jumpLockRef.current = true;
+    el.scrollTo({ top: el.scrollTop + offset - 8, behavior: "smooth" });
+    setActiveTurn(index);
+    window.setTimeout(() => {
+      jumpLockRef.current = false;
+    }, 1200);
+  };
+
+  const hoveredRailAnchor = hoveredRail
+    ? railAnchors.find((anchor) => anchor.id === hoveredRail.id) ?? null
+    : null;
 
   const task = brain.currentTask;
 
@@ -2402,74 +2928,17 @@ export function XiaoluoBrainPanel({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
-      {brain.messages.length > 0 ? (
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: 8,
-            flexWrap: "wrap",
-            padding: "8px 4px",
-            borderBottom: "1px solid #eef0f3",
-            fontSize: 12,
-            color: "#6b7280",
-            flexShrink: 0,
-          }}
-        >
-          <button
-            type="button"
-            disabled={busy || forkBusy}
-            onClick={() => void forkCurrentConversation()}
-            title="把当前对话整份复制成一条分支：分支里随便换思路试，原对话不动"
-            style={{
-              padding: "2px 10px",
-              borderRadius: 999,
-              border: "1px solid #c7d2fe",
-              background: "#eef2ff",
-              color: "#4f46e5",
-              fontSize: 12,
-              cursor: busy || forkBusy ? "default" : "pointer",
-              opacity: busy || forkBusy ? 0.5 : 1,
-            }}
-          >
-            {forkBusy ? "分叉中…" : "分叉对话"}
-          </button>
-          {branchCid ? (
-            <>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setBranchCid(null);
-                  setForkError("");
-                }}
-                title="回到本画布的主干对话"
-                style={{
-                  padding: "2px 10px",
-                  borderRadius: 999,
-                  border: "1px solid #d1d5db",
-                  background: "#f3f4f6",
-                  color: "#374151",
-                  fontSize: 12,
-                  cursor: busy ? "default" : "pointer",
-                  opacity: busy ? 0.5 : 1,
-                }}
-              >
-                返回主对话
-              </button>
-              <span style={{ opacity: 0.8 }}>分支自 {brain.forkedFrom ?? branchCid}</span>
-            </>
-          ) : null}
-          {forkError ? <span style={{ color: "#b91c1c" }}>{forkError}</span> : null}
-        </div>
-      ) : null}
       {task ? (
         <div
           style={{
-            borderBottom: "1px solid #eef0f3",
-            padding: "8px 4px",
+            display: "flex",
+            height: 52,
+            alignItems: "center",
+            boxSizing: "border-box",
+            borderBottom: "1px solid #ededf4",
+            padding: "0 44px 0 14px",
             fontSize: 12,
-            color: "#6b7280",
+            color: "#726f80",
             flexShrink: 0,
           }}
         >
@@ -2478,37 +2947,92 @@ export function XiaoluoBrainPanel({
               style={{
                 padding: "1px 8px",
                 borderRadius: 999,
-                background: "#eef2ff",
-                color: "#4f46e5",
+                background: "#f0ecfc",
+                color: "#733ee4",
               }}
             >
-              {task.status === "active" ? "进行中" : task.status}
+              {runSnapshot?.hasTask
+                ? runSnapshot.statusLabel
+                : task.status === "active"
+                  ? "任务未完成"
+                  : task.status}
             </span>
 
 
           </div>
         </div>
       ) : null}
-      <div ref={listRef}
- style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 4px" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        {brain.messages.length === 0 && !(externalItems ?? []).length ? (
-          <div style={{ color: "#8a8f98", fontSize: 13, lineHeight: 1.8 }}>
-            智能创作已就位：可以直接让它写代码、出网页预览、生成文件；
-            拿不准的地方它会先反问确认。大模型在底部选项条切换。
-          </div>
-        ) : (
-          renderItems()
-        )}
-        {externalFooter}
-        {busy ? (
-          <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "#8a8f98" }}>
-            <LoaderCircle size={13} className="spin" />
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {stepNote || "小逻正在思考 / 执行…"}
-            </span>
+      <div className="brain-chat-scroll">
+        {railAnchors.length > 0 ? (
+          <nav ref={railRef} className="brain-chat-locator" aria-label="对话定位">
+            {railAnchors.map((anchor) => (
+              <button
+                key={anchor.index}
+                type="button"
+                className={`brain-chat-dot${activeTurn === anchor.index ? " is-active" : ""}`}
+                aria-label={`定位到第 ${anchor.index + 1} 段：${anchor.label}`}
+                aria-current={activeTurn === anchor.index ? "true" : undefined}
+                onMouseEnter={(event) => showRailPreview(anchor.id, event.currentTarget)}
+                onMouseLeave={() => setHoveredRail(null)}
+                onFocus={(event) => showRailPreview(anchor.id, event.currentTarget)}
+                onBlur={() => setHoveredRail(null)}
+                onClick={() => {
+                  setHoveredRail(null);
+                  jumpToTurn(anchor.index);
+                }}
+              />
+            ))}
+          </nav>
+        ) : null}
+        {hoveredRail && hoveredRailAnchor ? (
+          <div
+            className="brain-chat-dot-preview"
+            role="tooltip"
+            style={{ left: hoveredRail.left, top: hoveredRail.top }}
+          >
+            {hoveredRailAnchor.attachments.length > 0 ? (
+              <div className="brain-chat-dot-preview-attach">
+                <Paperclip size={12} />
+                <span>{hoveredRailAnchor.attachments[0]}</span>
+                {hoveredRailAnchor.attachments.length > 1 ? (
+                  <em>+{hoveredRailAnchor.attachments.length - 1}</em>
+                ) : null}
+              </div>
+            ) : null}
+            {hoveredRailAnchor.preview ? (
+              <p className="brain-chat-dot-preview-text">
+                {hoveredRailAnchor.preview}
+              </p>
+            ) : null}
+            <div className="brain-chat-dot-preview-meta">
+              {hoveredRailAnchor.time ? `今天 ${hoveredRailAnchor.time}` : "外部消息"}
+            </div>
           </div>
         ) : null}
+        <div
+          ref={listRef}
+          className="brain-chat-messages"
+          onScroll={syncActiveTurn}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          {brain.messages.length === 0 && !(externalItems ?? []).length ? (
+            <div style={{ color: "#8a8f98", fontSize: 13, lineHeight: 1.8 }}>
+              工作任务已就位：可以直接让它写代码、出网页预览、生成文件；
+              拿不准的地方它会先反问确认。大模型在底部选项条切换。
+            </div>
+          ) : (
+            renderItems()
+          )}
+          {externalFooter}
+          {busy ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "#8a8f98" }}>
+              <LoaderCircle size={13} className="spin" />
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {stepNote || "小逻正在思考 / 执行…"}
+              </span>
+            </div>
+          ) : null}
+          </div>
         </div>
       </div>
 

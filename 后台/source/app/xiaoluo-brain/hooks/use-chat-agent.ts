@@ -32,6 +32,8 @@ import type { PreviewDocument } from "../lib/brain/preview";
 import { buildPreviewDocument, isPreviewable } from "../lib/brain/preview";
 import { appendTimeline, createTask, LocalStorageTaskStore } from "../lib/brain/tasks";
 import type { TaskRecord, TaskStore } from "../lib/brain/tasks";
+import { projectBrainRun, shouldAutoResumeRun } from "../../lib/brain-run-projection";
+import type { WorkGoalContract } from "../../lib/work-goal-contract";
 import { HybridMemoryStore } from "../lib/brain/memory-store";
 import { HttpMemoryMirror, HttpProgramStore } from "../lib/brain/api";
 import { LocalStorageChatStore } from "../lib/brain/types";
@@ -41,6 +43,7 @@ import type {
   BrowserPort,
   ChatPersistence,
   ChatStore,
+  ChatMessage,
   CodeArtifact,
   CommandPort,
   FileSystemPort,
@@ -127,10 +130,51 @@ export interface ChatUIMessage {
   createdAt: number;
 }
 
+/** 心跳/恢复占位只属于“正在跑”的瞬间，不该留在回合结束后的消息流里。 */
+const TRANSIENT_STATUS_TOOLS = new Set(["session_restored", "llm_wait", "tool_wait", "auto_resume"]);
+function isTransientStatus(message: ChatUIMessage): boolean {
+  return (
+    message.kind === "status" &&
+    typeof message.meta?.tool === "string" &&
+    TRANSIENT_STATUS_TOOLS.has(message.meta.tool)
+  );
+}
+
 export type ChatPhase = "idle" | "thinking" | "waiting-ask";
 
 let seq = 0;
 const nextId = () => `cm-${Date.now()}-${++seq}`;
+
+/** 回合顺序优先：同一回合内保持到达先后；后到的旧回合结果插回它所属的回合，不压到新提问下面。
+ *  缺 turnId 的旧/外部消息归到它前面最近一个已知回合，而不是 MAX 值被甩到对话最末尾。 */
+export function orderMessagesByTurn(list: ChatUIMessage[]): ChatUIMessage[] {
+  // 开头可能先有欢迎语/系统旁白（没有 turnId），把它们归到第一个已知回合，
+  // 而不是让它们拿到 MAX 后被甩到整段对话末尾。
+  const firstKnown = list.find((m) => typeof m.turnId === "number" && m.turnId > 0)?.turnId ?? 0;
+  let currentTurn = firstKnown;
+  const rows = list.map((message, index) => {
+    if (typeof message.turnId === "number") currentTurn = message.turnId;
+    const turn = typeof message.turnId === "number" ? message.turnId : currentTurn;
+    return { message, index, turn };
+  });
+  return rows
+    .sort((a, b) => {
+      const at = a.turn || Number.MAX_SAFE_INTEGER;
+      const bt = b.turn || Number.MAX_SAFE_INTEGER;
+      if (at !== bt) return at - bt;
+      return a.index - b.index; // 稳定：同回合内不改到达顺序
+    })
+    .map((entry) => entry.message);
+}
+
+/** 旧存档里的回合号可能全是 1（线程重建会把内核 turnId 归零）；恢复时按用户提问重新编号 */
+export function renumberTurnsFromUsers(list: ChatUIMessage[]): ChatUIMessage[] {
+  let turn = 0;
+  return list.map((message) => {
+    if (message.kind === "user") turn += 1;
+    return turn ? { ...message, turnId: turn } : message;
+  });
+}
 
 /** 进度轮询间隔：一次取运行指示器要的最新一条账，顺带把快照镜像与存档刷一遍 */
 const PROGRESS_POLL_MS = 1_500;
@@ -183,6 +227,7 @@ function snapshotOf(persistence: ChatPersistence | null): AgentThreadSnapshot {
     goal: persistence?.goal ?? null,
     dirtyCodeFiles: persistence?.dirtyCodeFiles ?? [],
     readPaths: persistence?.readPaths ?? [],
+    codingSession: persistence?.codingSession ?? null,
   };
 }
 
@@ -195,6 +240,7 @@ function snapshotToFields(s: AgentThreadSnapshot): Partial<ChatPersistence> {
     ...(s.goal ? { goal: s.goal } : {}),
     ...(s.dirtyCodeFiles.length ? { dirtyCodeFiles: s.dirtyCodeFiles } : {}),
     ...(s.readPaths.length ? { readPaths: s.readPaths } : {}),
+    ...(s.codingSession ? { codingSession: s.codingSession } : {}),
   };
 }
 
@@ -213,11 +259,17 @@ export function useChatAgent(
   const [lastTurn, setLastTurn] = useState<AgentTurnOutcome | null>(null);
   /** AUTO-RESUME 预算耗尽自动续跑次数（老板新发消息即重置；对话切换后不再续） */
   const autoResumeRef = useRef(0);
+  /** 空手续跑次数：本轮只说话没动手时也续跑，但只给两次机会 */
+  const emptyResumeRef = useRef(0);
   const sendCidRef = useRef(conversationId);
+  /** 让「继续」按钮也带着当前任务的原合同走：否则续跑轮没有验收标准，Result Evaluator 静默跳过 */
+  const lastWorkContractRef = useRef<WorkGoalContract | null>(null);
   /** 当前对话的任务档案（长周期项目看板素材，路线图④） */
   const [currentTask, setCurrentTask] = useState<TaskRecord | null>(null);
   /** 本对话的分叉血统（存档 forkedFrom）；null = 主干对话 */
   const [forkedFrom, setForkedFrom] = useState<string | null>(null);
+  /** 事件流里已有回合边界才显示回滚入口；旧线程没有边界时按钮不出现 */
+  const [revertReady, setRevertReady] = useState(false);
 
   /** 持久化口（默认 localStorage；传 store 则走服务端实现） */
   const storeRef = useRef<ChatStore>(options?.store ?? new LocalStorageChatStore());
@@ -248,6 +300,10 @@ export function useChatAgent(
   const mirrorRef = useRef<AgentThreadSnapshot | null>(null);
   /** 内核当前回合号：卡片归组与续跑提示读它，由事件与 threadRead 双向更新 */
   const turnIdRef = useRef(0);
+  /** 界面回合号：只由本地提问递增，不复用内核 turnId（线程重建后内核会从 1 重数） */
+  const displayTurnRef = useRef(0);
+  /** 内核 turnId → 界面回合号；线程重开后内核从 1 重数，靠这张表把迟到结果送回原回合 */
+  const kernelTurnMapRef = useRef(new Map<number, number>());
   /** 运行指示器要的最新一条 journal note（getStepNote 必须同步返回，所以靠轮询喂） */
   const stepNoteRef = useRef("");
   /** 这条线程是否已在服务里活着（切对话/被回收后置 false，下一次用时重建） */
@@ -305,7 +361,10 @@ export function useChatAgent(
       goal: snap.goal ?? undefined,
       dirtyCodeFiles: snap.dirtyCodeFiles?.length ? snap.dirtyCodeFiles : undefined,
       readPaths: snap.readPaths?.length ? snap.readPaths : undefined,
+      // 8.5 多 Agent 图/身份/消息板随存档落盘（旧存档无字段即空）
+      agentGraph: snap.agentGraph ?? undefined,
       lastSeq: lastSeqRef.current || undefined,
+      lastTurnId: turnIdRef.current || undefined,
       savedAt: Date.now(),
     };
   }, [conversationId]);
@@ -372,6 +431,7 @@ export function useChatAgent(
   const openThread = useCallback(async (gateOpen: boolean) => {
     const a = adaptersRef.current;
     if (!a.model) throw new Error("请先在设置里启用一个文本大模型");
+    kernelTurnMapRef.current.clear(); // 新线程的内核回合号从 1 重数，旧映射不能接着用
     const base = {
       conversationId,
       canvasId: a.canvasId,
@@ -437,9 +497,10 @@ export function useChatAgent(
 
   const pushMessage = useCallback((msg: ChatUIMessage) => {
     // 同步入 ref：渲染是异步的，中断/收尾瞬间的存档必须能读到最新消息，
-    // 否则最后几条回复会被旧快照回滚掉（"回复消失"的直接根因）
-    messagesRef.current = [...messagesRef.current, msg];
-    setMessages((prev) => [...prev, msg]);
+    // 否则最后几条回复会被旧快照回滚掉（"回复消失"的直接根因）。
+    // 按 turnId 归位：图像/长任务的结果晚到，也要插回原回合，不能落在新提问后面。
+    messagesRef.current = orderMessagesByTurn([...messagesRef.current, msg]);
+    setMessages((prev) => orderMessagesByTurn([...prev, msg]));
   }, []);
 
   const patchMessage = useCallback((id: string, patch: (m: ChatUIMessage) => ChatUIMessage) => {
@@ -515,7 +576,8 @@ export function useChatAgent(
       // 重连补发的旧事件不再重演：卡片与旁白只该进消息流一次
       if (event.seq <= lastSeqRef.current) return;
       lastSeqRef.current = event.seq;
-      if (event.turnId) turnIdRef.current = Math.max(turnIdRef.current, event.turnId);
+      const mappedTurnId = event.turnId ? kernelTurnMapRef.current.get(event.turnId) : undefined;
+      const activeTurnId = mappedTurnId ?? (displayTurnRef.current || event.turnId);
 
       switch (event.method) {
         case "event/ui": {
@@ -535,13 +597,21 @@ export function useChatAgent(
             }
           }
           const kind = event.kind as ChatUIMessageKind;
+          // 等待心跳不是对话内容：只在运行时给光标/等待态，不落成一条永久消息。
+          if (
+            kind === "status" &&
+            typeof event.meta?.tool === "string" &&
+            TRANSIENT_STATUS_TOOLS.has(event.meta.tool)
+          ) {
+            return;
+          }
           pushMessage({
             id: nextId(),
             kind,
             content: event.content,
             artifact: kind === "code-card" ? (event.meta?.artifact as CodeArtifact) : undefined,
             meta: event.meta as Record<string, unknown> | undefined,
-            turnId: event.turnId,
+            turnId: activeTurnId,
             preview: kind === "preview-card" ? (event.meta?.preview as PreviewDocument) : undefined,
             result: kind === "media-card" ? (event.meta?.result as NodeRunResult) : undefined,
             ask: kind === "ask-card" ? (event.meta?.ask as AskUserRequest) : undefined,
@@ -586,7 +656,7 @@ export function useChatAgent(
               kind: "assistant",
               content: "",
               meta: { streaming: true },
-              turnId: event.turnId,
+              turnId: activeTurnId,
               createdAt: Date.now(),
             });
             return;
@@ -612,16 +682,37 @@ export function useChatAgent(
           return;
         }
         case "event/turn": {
-          if (event.phase === "started") return;
+          if (event.phase === "started") {
+            // 内核这一轮开跑：把它自己的 turnId 对到当前界面回合，后续迟到事件才有归处
+            if (event.turnId) kernelTurnMapRef.current.set(event.turnId, displayTurnRef.current || event.turnId);
+            // 自动续跑的下一轮没有经过 send 的 setPhase；这里必须把状态机拉回 thinking，
+            // 否则整轮都停在 idle：输入框可写、旧收尾卡还在，界面会一边说自动续跑一边催老板回复。
+            setPhase("thinking");
+            return;
+          }
           // 收口先把状态机放回 idle：反问应答之后没有 runTurn 在等，只有这一条事件能让输入框解除"正在思考"
           setPhase("idle");
+          // 回合边界先到、流的 end 事件丢失时，把仍在 streaming 的气泡就地定稿；
+          // 否则最终答复会一直带 streaming 标记，落盘后被投影当成“没有最终答复”。
+          const lateStreamId = streamMsgIdRef.current;
+          streamMsgIdRef.current = null;
+          if (lateStreamId) {
+            const lateStream = messagesRef.current.find((x) => x.id === lateStreamId);
+            if (lateStream && !lateStream.content.trim()) {
+              messagesRef.current = messagesRef.current.filter((x) => x.id !== lateStreamId);
+              setMessages((prev) => prev.filter((x) => x.id !== lateStreamId));
+            } else {
+              endedStreamIdRef.current = lateStreamId;
+              patchMessage(lateStreamId, (x) => ({ ...x, meta: { ...x.meta, streaming: false } }));
+            }
+          }
           if (!threadReadyRef.current) return;
           // 收口时把内核的账一次性拿回来：紧接着的存档读的就是这份镜像，不用再回查服务
           void client
             .threadRead(conversationId)
             .then((read) => {
               mirrorRef.current = read.snapshot;
-              turnIdRef.current = read.turnId;
+              // 内核 turnId 只做线程侧读数，界面回合号一律用本地序号
               // 应答续跑的那一轮没有 send 的 finally 会存，落账只能挂在这里
               persistRef.current?.();
             })
@@ -632,7 +723,7 @@ export function useChatAgent(
         }
         case "event/error": {
           setPhase("idle");
-          pushMessage(failureMessage(event.message, event.turnId));
+          pushMessage(failureMessage(event.message, activeTurnId));
           return;
         }
         default:
@@ -707,6 +798,8 @@ export function useChatAgent(
     threadReadyRef.current = false;
     mirrorRef.current = null;
     turnIdRef.current = 0;
+    displayTurnRef.current = 0;
+    kernelTurnMapRef.current.clear();
     stepNoteRef.current = "";
     lastSeqRef.current = 0;
     streamMsgIdRef.current = null;
@@ -739,8 +832,17 @@ export function useChatAgent(
         const restored: ChatUIMessage[] = [];
         const savedUI = Array.isArray(snap.uiMessages) ? (snap.uiMessages as ChatUIMessage[]) : null;
         if (savedUI) {
-          // 旧存档里遗留的"对话存档已恢复"占位卡不再展示：对话内容本身常驻
-          restored.push(...savedUI.filter((m) => !(m.kind === "status" && m.meta && m.meta.tool === "session_restored")));
+          // 旧存档里遗留的恢复占位、等待心跳、自动续跑计数不再展示：它们不是对话内容。
+          // 预算关闭提示保留（AI Brain 靠它识别预算中断），但旧文案“会自动接着做”要改成已收尾。
+          restored.push(
+            ...savedUI
+              .filter((m) => !isTransientStatus(m))
+              .map((m) =>
+                m.kind === "status" && m.meta?.tool === "turn_budget_close"
+                  ? { ...m, content: "本轮预算已到上限，已保留断点。" }
+                  : m,
+              ),
+          );
         }
         if (snap.pendingAsk && !(savedUI?.some((m) => m.kind === "ask-card"))) {
           restored.push({
@@ -776,12 +878,17 @@ export function useChatAgent(
             });
           }
         }
-        messagesRef.current = restored; // 同步回写 ref：恢复后首次渲染前若触发存档，不能用空流覆盖历史
-        setMessages(restored);
+        const restoredTurned = renumberTurnsFromUsers(orderMessagesByTurn(restored));
+        const restoredLastTurn = restoredTurned.reduce((max, message) => Math.max(max, message.turnId ?? 0), 0);
+        displayTurnRef.current = restoredLastTurn;
+        turnIdRef.current = restoredLastTurn;
+        messagesRef.current = restoredTurned; // 同步回写 ref：恢复后首次渲染前若触发存档，不能用空流覆盖历史
+        setMessages(restoredTurned);
         setPhase(snap.pendingAsk ? "waiting-ask" : "idle");
         // 镜像先垫上存档那份：服务重启/线程回收后紧急落盘不会把历史写成空
         mirrorRef.current = snapshotOf(snap);
         lastSeqRef.current = snap.lastSeq ?? 0;
+        setRevertReady(snap.revertReady === true);
       } catch {
         /* 快照损坏/服务未启动：丢弃，从零开始 */
       }
@@ -826,6 +933,65 @@ export function useChatAgent(
     return forked.conversationId;
   }, [buildSnapshot, client, conversationId, withThread]);
 
+  /**
+   * 回合回滚（8.3）：先把事件流截断到第 toTurnId 轮之前，
+   * 再让内核丢掉旧线程、用截断后的快照重建。界面只保留该轮之前的消息。
+   */
+  const revertToTurn = useCallback(async (toTurnId: number): Promise<void> => {
+    const a = adaptersRef.current;
+    if (!a.model) throw new Error("请先在设置里启用一个文本大模型");
+    if (!Number.isInteger(toTurnId) || toTurnId < 1) throw new Error("回合号不合法");
+    const resp = await fetch(`/api/v2/chat/${encodeURIComponent(conversationId)}/revert`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ toTurnId }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as {
+      error?: string;
+      messages?: ChatMessage[];
+      uiMessages?: ChatUIMessage[];
+      usedTokens?: number;
+      lastTurnId?: number;
+      snapshot?: Partial<ChatPersistence>;
+    };
+    if (!resp.ok) throw new Error(data.error || "回合回滚失败");
+    if (!Array.isArray(data.messages) || !Array.isArray(data.uiMessages)) {
+      throw new Error("回滚返回的存档不完整");
+    }
+    const base = mirrorRef.current;
+    const snapshot: AgentThreadSnapshot = {
+      messages: data.messages,
+      usedTokens: typeof data.usedTokens === "number" ? data.usedTokens : 0,
+      lastCode: base?.lastCode ?? null,
+      goal: base?.goal ?? null,
+      dirtyCodeFiles: base?.dirtyCodeFiles ?? [],
+      readPaths: base?.readPaths ?? [],
+      ...(base?.codingSession ? { codingSession: base.codingSession } : {}),
+    };
+    const handle = await withThread(async () =>
+      client.threadRevert({
+        conversationId,
+        canvasId: a.canvasId,
+        model: a.model,
+        permissionMode: a.permissionMode ?? "default",
+        toTurnId,
+        snapshot,
+        ...hostDecl(a, await probeHostGate(a)),
+      }),
+    );
+    if (handle.seq < lastSeqRef.current) {
+      lastSeqRef.current = handle.seq;
+      client.rebaseSeq(conversationId, handle.seq);
+    }
+    threadReadyRef.current = true;
+    mirrorRef.current = snapshot;
+    messagesRef.current = data.uiMessages;
+    setMessages(orderMessagesByTurn(data.uiMessages));
+    const lastTurn = typeof data.lastTurnId === "number" ? data.lastTurnId : toTurnId - 1;
+    turnIdRef.current = lastTurn;
+    displayTurnRef.current = lastTurn;
+  }, [client, conversationId, withThread]);
+
   /** 老板发消息：驱动一轮对话（执行中再发 = 插话） */
   const send = useCallback(
     async (
@@ -833,9 +999,18 @@ export function useChatAgent(
       attachments: string[] = [],
       media?: ChatUserMediaRef[],
       images?: Array<{ mimeType: string; dataUrl: string }>,
+      workContract?: WorkGoalContract,
     ) => {
       const trimmed = text.trim();
       if (!trimmed && attachments.length === 0) return;
+
+      // 插话沿用当前回合；新提问本地递增一回合，不跟内核 turnId 走（线程重建时内核会归零）
+      const turnId =
+        phase === "thinking" ? (displayTurnRef.current || 1) : displayTurnRef.current + 1;
+      displayTurnRef.current = turnId;
+      turnIdRef.current = turnId;
+      // 这一轮落盘后服务端会写 turn 边界，回滚入口从此刻起可用
+      setRevertReady(true);
 
       const userMsg: ChatUIMessage = {
         id: nextId(),
@@ -843,14 +1018,14 @@ export function useChatAgent(
         content: trimmed || `（提供 ${attachments.length} 个素材）`,
         ...(media?.length ? { media } : {}),
         ...(images?.length ? { images } : {}),
-        // 插话归当前回合；新发起预占下一回合（内核 turn/start 会 +1 对齐）
-        turnId: phase === "thinking" ? (turnIdRef.current || 1) : turnIdRef.current + 1,
+        turnId,
         createdAt: Date.now(),
       };
       pushMessage(userMsg);
       emergencyPersist(); // 用户输入立即落盘：闪断/刷新也不丢这条
 
       autoResumeRef.current = 0; // 老板新消息 = 新任务，自动续跑计数重置
+      emptyResumeRef.current = 0;
       sendCidRef.current = conversationId;
 
       // 小逻正在干活 → 这条消息作为插话注入，不打断当前轮
@@ -862,16 +1037,26 @@ export function useChatAgent(
       setPhase("thinking");
       let turn: AgentTurnOutcome | null = null;
       let turnText = trimmed;
-      // AUTO-RESUME 预算耗尽自动续跑：系统注入续跑指令接着推进，老板不必反复手动输"继续"
-      const MAX_AUTO_RESUME = 6;
+      // 普通工作任务合同：同一任务的自动续跑继续携带同一份合同，最终收尾都要过 Result Evaluator
+      // 「继续」是对上一轮任务的续跑（不是新需求），沿用上一份合同，保证续跑轮同样过验收
+      const isContinueText = /^继续(这个任务|刚才|上一|当前|做|补|完成|$|[\s：:，,。])/.test(trimmed);
+      if (workContract) lastWorkContractRef.current = workContract;
+      const turnWorkContract = workContract ?? (isContinueText ? lastWorkContractRef.current : null);
+      // AUTO-RESUME：任务没做完就自动开下一轮，不再让老板反复手动输“继续”。
+      // 预算硬顶也有明确终态，但终态不等于任务完成；以运行投影的 completed 为准。
+      const MAX_AUTO_RESUME = 40;
       try {
         for (;;) {
+          // 每一轮（包括自动续跑）都重新进入 thinking：上一轮的 turn 收口事件会把 phase 置回 idle，
+          // 不能让它留在 idle 上继续跑下一轮，否则界面会闪出“回复继续”的旧收尾卡。
+          setPhase("thinking");
           turn = await withThread(() =>
             client.runTurn({
               conversationId,
               text: turnText,
               ...(attachments.length ? { attachments } : {}),
               ...(images?.length ? { images } : {}),
+              ...(turnWorkContract ? { workContract: turnWorkContract } : {}),
             }),
           ).catch((e: unknown) => {
             // 未预期异常兜底：写一条中断状态进消息流并存档，避免静默丢状态
@@ -881,32 +1066,72 @@ export function useChatAgent(
           setLastTurn(turn);
           attachments = [];
           images = undefined;
-          if (
-            turn?.budgetExhausted &&
-            sendCidRef.current === conversationId &&
-            autoResumeRef.current < MAX_AUTO_RESUME
-          ) {
+          const runSnapshot = projectBrainRun(messagesRef.current, "idle", turn);
+          const shouldResume = shouldAutoResumeRun(runSnapshot, turn, {
+            sameConversation: sendCidRef.current === conversationId,
+            count: autoResumeRef.current,
+            max: MAX_AUTO_RESUME,
+            emptyCount: emptyResumeRef.current,
+            emptyMax: 2,
+          });
+          const softClose = turn?.closedBy === "soft" && turn.progressed !== false;
+          const budgetStop = Boolean(turn?.budgetExhausted && turn.progressed !== false);
+          if (shouldResume) {
             autoResumeRef.current += 1;
+            if (turn?.progressed === false) emptyResumeRef.current += 1;
             const n = autoResumeRef.current;
             pushMessage({
               id: nextId(),
               kind: "status",
-              content: `本轮预算已用尽，小逻自动继续（${n}/${MAX_AUTO_RESUME}）…`,
+              content: budgetStop
+                ? `本轮预算用尽，任务未完成，小逻自动接着做（${n}/${MAX_AUTO_RESUME}）…`
+                : softClose
+                  ? `本轮步数用尽，任务未完成，小逻自动接着做（${n}/${MAX_AUTO_RESUME}）…`
+                  : `任务未完成，小逻自动接着做（${n}/${MAX_AUTO_RESUME}）…`,
               meta: { tool: "auto_resume", ok: true },
               turnId: turnIdRef.current,
               createdAt: Date.now(),
             });
             persist();
-            turnText = "[系统续跑] 预算已续：从上一步中断处继续推进任务，不要重复已完成的步骤。";
+            turnText =
+              "[系统续跑] 这是系统自动续跑，不是老板新指令。任务还没完成：从断点继续推进，优先完成清单里未完成的步骤；不要重述计划、不要重复已完成的写入；完成后再给最终答复。";
             continue;
           }
+          // 停在这里：先说清是否完成、下一步是什么，老板点一下就能接着做
+          const stopRun = projectBrainRun(messagesRef.current, "idle", turn);
+          const hitLimit = autoResumeRef.current >= MAX_AUTO_RESUME;
+          const unfinished =
+            !turn?.interrupted &&
+            !turn?.stopped &&
+            (stopRun.status === "incomplete" ||
+              stopRun.status === "budget" ||
+              hitLimit ||
+              (turn?.progressed === false &&
+                Boolean(turn?.closedBy === "soft" || turn?.budgetExhausted)));
+          if (unfinished) {
+            const nextStep = stopRun.steps.find((step) => step.status !== "complete")?.title;
+            pushMessage({
+              id: nextId(),
+              kind: "status",
+              content: hitLimit
+                ? `已连续自动续跑 ${MAX_AUTO_RESUME} 轮仍未收口 · 下一步：${nextStep || "接着推进"} · 回复「继续」再跑一轮`
+                : `未完成 · 下一步：${nextStep || "接着推进"} · 回复「继续」接着做`,
+              meta: { tool: "next_step_hint", ok: false },
+              turnId: turnIdRef.current,
+              createdAt: Date.now(),
+            });
+            persist();
+          }
           autoResumeRef.current = 0;
+          emptyResumeRef.current = 0;
           break;
         }
       } finally {
         setPhase("idle");
         // 中断断点：历史存档提示续聊；正常结束也存档（多轮记忆）
-        persist(turn && (turn.interrupted || turn.stopped) ? { interrupted: true } : undefined);
+        // 必须显式写 interrupted=false：漏传时快照/事件流会一直保留上一轮的中断标记，
+        // 续跑完成后界面仍挂着「断点记录 · 已中断」。
+        persist({ interrupted: Boolean(turn && (turn.interrupted || turn.stopped)) });
         // 任务档案：抽 journal 时间线入档（路线图④）；异步存盘不阻塞下一轮
         void recordTaskTurn(trimmed);
       }
@@ -990,8 +1215,80 @@ export function useChatAgent(
 
   /** 中止当前轮：内核标记中止，服务端在途命令子进程由 turn/interrupt 一并杀掉 */
   const stop = useCallback(() => {
-    void client.turnInterrupt(conversationId).catch(() => undefined);
-  }, [client, conversationId]);
+    // STOP-VISIBLE：先本地收口。服务重启后线程已不在，turn/interrupt 会报 THREAD_NOT_FOUND；
+    // 若等它回来才改 phase，界面会永远停在「进行中」，停止按钮看起来完全没用。
+    setPhase("idle");
+    setLastTurn((prev) => (prev ? { ...prev, stopped: true } : prev));
+    pushMessage({
+      id: nextId(),
+      kind: "status",
+      content: "已停止本轮执行。未完成的部分，继续发消息即可接着推进。",
+      meta: { tool: "turn_interrupt", target: "当前回合", ok: false, detail: "老板手动停止" },
+      turnId: turnIdRef.current || 1,
+      createdAt: Date.now(),
+    });
+    void persist();
+    void client
+      .turnInterrupt(conversationId)
+      .then((res) => {
+        // 服务端本来就没在跑：线程多半已被回收，下一轮按存档重建
+        if (!res.wasRunning) threadReadyRef.current = false;
+      })
+      .catch((e: unknown) => {
+        if (!isThreadGone(e)) return;
+        threadReadyRef.current = false;
+        watchRef.current?.close();
+        watchRef.current = null;
+      });
+  }, [client, conversationId, persist, pushMessage]);
+
+  /** 宿主本地回合：不走模型，直接把用户消息与能力创建/导入结果落到同一对话流 */
+  const runLocalAction = useCallback(
+    async (input: {
+      text: string;
+      media?: ChatUserMediaRef[];
+      run: () => Promise<string>;
+    }) => {
+      const turnId = displayTurnRef.current + 1;
+      displayTurnRef.current = turnId;
+      turnIdRef.current = turnId;
+      setRevertReady(true);
+      const content = input.text.trim();
+      pushMessage({
+        id: nextId(),
+        kind: "user",
+        content: content || `（提供 ${input.media?.length ?? 0} 个素材）`,
+        ...(input.media?.length ? { media: input.media } : {}),
+        turnId,
+        createdAt: Date.now(),
+      });
+      setPhase("thinking");
+      let reply = "";
+      let ok = true;
+      try {
+        reply = await input.run();
+      } catch (error) {
+        ok = false;
+        reply = `操作未完成：${error instanceof Error ? error.message : String(error)}`;
+      }
+      pushMessage({
+        id: nextId(),
+        kind: "assistant",
+        content: reply,
+        meta: { localAction: true, ok },
+        turnId,
+        createdAt: Date.now(),
+      });
+      setPhase("idle");
+      try {
+        await ensureThread();
+      } catch {
+        /* 没有可用模型时也保留当前界面消息 */
+      }
+      persist();
+    },
+    [ensureThread, persist, pushMessage],
+  );
 
   // 卸载：断开事件流；服务端那条线程留给闲置回收（历史在宿主存档里，不怕断）
   useEffect(() => {
@@ -1008,6 +1305,7 @@ export function useChatAgent(
       lastTurn,
       currentTask,
       send,
+      runLocalAction,
       answerAsk,
       steer,
       stop,
@@ -1019,7 +1317,27 @@ export function useChatAgent(
       forkedFrom,
       /** 把当前对话复制成分支（宿主拿到新 id 后自行切换 conversationId） */
       forkConversation,
+      /** 回滚到第 N 轮之前（截断事件流 + 重建内核线程） */
+      revertToTurn,
+      /** 事件流里已有回合边界（决定是否显示回滚入口） */
+      revertReady,
     }),
-    [messages, phase, lastTurn, currentTask, send, answerAsk, steer, stop, getStepNote, svcSyncNonce, forkedFrom, forkConversation],
+    [
+      messages,
+      phase,
+      lastTurn,
+      currentTask,
+      send,
+      runLocalAction,
+      answerAsk,
+      steer,
+      stop,
+      getStepNote,
+      svcSyncNonce,
+      forkedFrom,
+      forkConversation,
+      revertToTurn,
+      revertReady,
+    ],
   );
 }

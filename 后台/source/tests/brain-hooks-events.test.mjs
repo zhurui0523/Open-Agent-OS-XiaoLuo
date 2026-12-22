@@ -232,3 +232,55 @@ command = "check-compact"
   assert.match(chatAgent, /runEventHooks\("interrupt"/);
   assert.match(chatAgent, /runEventHooks\("stop"/);
 });
+
+test("统一工具管线：MCP 工具也过前置钩子，后置钩子对所有工具生效", async () => {
+  const hooks = `
+[[hook]]
+tool = "mcp__demo__echo"
+match = "forbidden"
+message = "MCP 禁止调用"
+
+[[hook]]
+when = "post"
+tool = "tool_search"
+command = "verify-search"
+`;
+  const events = [];
+  const ran = [];
+  let mcpCalls = 0;
+  const ports = {
+    callLLM: async () => ({ content: "done", usage: { promptTokens: 1, completionTokens: 1 } }),
+    postUI: (kind, content, meta) => events.push({ kind, content, meta }),
+    fs: { readFile: async () => ({ content: hooks }) },
+    command: {
+      run: async (cmd) => {
+        ran.push(cmd);
+        return { stdout: "", stderr: "", exitCode: 0 };
+      },
+    },
+    mcp: {
+      tools: [{ name: "mcp__demo__echo", description: "回声" }],
+      callTool: async () => {
+        mcpCalls += 1;
+        return "should-not-run";
+      },
+    },
+  };
+  const agent = createChatAgent({ ports, model: "stub-model", conversationId: "cid-unified-pipeline" });
+
+  const blocked = await agent.execTool({
+    id: "call-mcp",
+    name: "mcp__demo__echo",
+    arguments: { text: "forbidden" },
+  });
+  assert.equal(mcpCalls, 0, "前置钩子拦截后 MCP 核心逻辑不能执行");
+  assert.match(blocked, /MCP 禁止调用/);
+
+  const searched = await agent.execTool({
+    id: "call-search",
+    name: "tool_search",
+    arguments: { query: "read file" },
+  });
+  assert.ok(ran.includes("verify-search"), "后置钩子应覆盖非写入工具：" + ran.join("|"));
+  assert.match(searched, /后置验收/);
+});

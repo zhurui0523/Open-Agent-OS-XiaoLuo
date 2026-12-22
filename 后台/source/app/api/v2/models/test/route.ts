@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../../../../db";
 import {
   modelCatalogEntries,
@@ -17,6 +17,7 @@ import {
   canManageRegistryResource,
   modelAccessScope,
 } from "../../../../lib/registry-access";
+import { OFFICIAL_MODEL_WORKSPACE_ID } from "../../../../lib/official-models";
 
 function parsedUiSchema(uiSchemaJson: string) {
   try {
@@ -55,11 +56,16 @@ export async function POST(request: Request) {
       .where(
         and(
           eq(modelConnections.id, payload.id),
-          eq(modelConnections.workspaceId, workspaceId),
+          inArray(modelConnections.workspaceId, [
+            workspaceId,
+            OFFICIAL_MODEL_WORKSPACE_ID,
+          ]),
         ),
       )
       .limit(1);
     if (!row) return Response.json({ error: "模型连接不存在" }, { status: 404 });
+    // 官方模型存放在保留工作区，测试后的状态 / 事件也应记回它自己的工作区
+    const modelWorkspaceId = row.workspaceId;
 
     if (
       !canManageRegistryResource({
@@ -83,7 +89,7 @@ export async function POST(request: Request) {
       modalities = [];
     }
     const credential = row.secretRefId
-      ? await resolveSecret(row.secretRefId, workspaceId)
+      ? await resolveSecret(row.secretRefId, modelWorkspaceId)
       : row.credentialRef
         ? process.env[row.credentialRef]
         : undefined;
@@ -105,7 +111,7 @@ export async function POST(request: Request) {
           .insert(modelCatalogEntries)
           .values({
             id: `catalog_${crypto.randomUUID()}`,
-            workspaceId,
+            workspaceId: modelWorkspaceId,
             connectionId: row.id,
             modelId: model.id,
             displayName: model.displayName,
@@ -153,7 +159,7 @@ export async function POST(request: Request) {
     }
     await db.insert(registryEvents).values({
       id: crypto.randomUUID(),
-      workspaceId,
+      workspaceId: modelWorkspaceId,
       actorUserId: user.id,
       eventType: result.ok ? "model.healthy" : "model.attention",
       entityId: row.id,

@@ -4,6 +4,7 @@ import { mysqlRows } from "../../../../lib/mysql";
 import { requireRequestedWorkspace } from "../../../../lib/workspace-context";
 import type { MarketplacePackage } from "../../../../types";
 import { packageAccessScope } from "../../../../lib/registry-access";
+import { canSeeMarketplaceListing } from "../../../../lib/access-policy";
 
 interface PackageRow extends RowDataPacket {
   id: string;
@@ -103,6 +104,8 @@ export async function GET(request: Request) {
     const packages: MarketplacePackage[] = [];
     for (const row of rows) {
       if (seen.has(row.packageKey)) continue;
+      // 商城仅展示系统管理员上架的内容；管理员本人可见全部条目用于下架管理
+      if (!canSeeMarketplaceListing(user, row.platformRole)) continue;
       seen.add(row.packageKey);
       const manifest = parseManifest(row.manifestJson);
       if (!manifest) continue;

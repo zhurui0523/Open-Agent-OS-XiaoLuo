@@ -10,6 +10,7 @@ import {
   cancelGenerationJob,
 } from "../../../lib/model-async-jobs";
 import { mysqlNow } from "../../../lib/mysql";
+import { collectRetryNodeIds } from "../../../lib/kernel-retry";
 import { requireRequestedWorkspace } from "../../../lib/workspace-context";
 
 export async function GET(request: Request) {
@@ -82,6 +83,7 @@ export async function PATCH(request: Request) {
       id?: string;
       action?: "cancel" | "retry" | "retry_task";
       nodeId?: string;
+      includeDownstream?: boolean;
     };
     const workspaceId = await requireRequestedWorkspace(
       request,
@@ -117,21 +119,12 @@ export async function PATCH(request: Request) {
         if (!graph.nodes.some((node) => node.id === payload.nodeId)) {
           return Response.json({ error: "节点不在当前运行图中" }, { status: 404 });
         }
-        const branchNodeIds = new Set([payload.nodeId]);
-        let expanded = true;
-        while (expanded) {
-          expanded = false;
-          graph.edges.forEach((edge) => {
-            if (
-              branchNodeIds.has(edge.source) &&
-              !branchNodeIds.has(edge.target)
-            ) {
-              branchNodeIds.add(edge.target);
-              expanded = true;
-            }
-          });
-        }
-        const nodeIds = [...branchNodeIds];
+        const includeDownstream = payload.includeDownstream !== false;
+        const nodeIds = collectRetryNodeIds({
+          nodeId: payload.nodeId,
+          edges: graph.edges,
+          includeDownstream,
+        });
         const activeJobs = await db
           .select({ id: generationJobs.id })
           .from(generationJobs)

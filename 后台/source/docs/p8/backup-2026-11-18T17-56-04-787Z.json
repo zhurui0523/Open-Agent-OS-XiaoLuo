@@ -1,0 +1,59 @@
+{
+  "stage": "P8.4",
+  "generatedAt": "2026-11-18T17:56:15.362Z",
+  "backup": {
+    "dir": "D:\\projects\\xiaoluo ai agent OS\\后台\\xiaoluo-server\\.backups\\p8-2026-11-18T17-56-04-787Z",
+    "dump": "D:\\projects\\xiaoluo ai agent OS\\后台\\xiaoluo-server\\.backups\\p8-2026-11-18T17-56-04-787Z\\xiaoluo_intent_os.sql",
+    "dumpBytes": 11228411,
+    "runtimeData": "D:\\projects\\xiaoluo ai agent OS\\后台\\xiaoluo-server\\.backups\\p8-2026-11-18T17-56-04-787Z\\runtime-data",
+    "envFileBackedUp": true
+  },
+  "restore": {
+    "temporaryDatabase": "xiaoluo_p8_restore",
+    "droppedAfterCheck": true,
+    "tablesChecked": 6,
+    "failures": 0,
+    "checks": [
+      {
+        "table": "xiaoluo_v2_users",
+        "sourceRows": 4,
+        "restoredRows": 4,
+        "equal": true
+      },
+      {
+        "table": "xiaoluo_v2_workspaces",
+        "sourceRows": 7,
+        "restoredRows": 7,
+        "equal": true
+      },
+      {
+        "table": "xiaoluo_v2_packages",
+        "sourceRows": 31,
+        "restoredRows": 31,
+        "equal": true
+      },
+      {
+        "table": "xiaoluo_v2_package_versions",
+        "sourceRows": 44,
+        "restoredRows": 44,
+        "equal": true
+      },
+      {
+        "table": "xiaoluo_v2_tasks",
+        "sourceRows": null,
+        "restoredRows": null,
+        "equal": true
+      },
+      {
+        "table": "__table_count__",
+        "sourceRows": null,
+        "restoredRows": 55,
+        "equal": true
+      }
+    ]
+  },
+  "summary": {
+    "passed": true,
+    "failures": []
+  }
+}

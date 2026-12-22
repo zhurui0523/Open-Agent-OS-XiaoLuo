@@ -45,6 +45,14 @@ export function modelResponseAssetUrl(value: unknown): string | undefined {
   if (typeof value === "string") {
     const direct = value.trim();
     if (/^(?:https?:\/\/|data:image\/)/i.test(direct)) return direct;
+    // 画布素材节点默认存的是同源内容地址；它是受保护资产路由，不是第三方可读 URL，
+    // 但先保留给 providerReadyInputs 解析 assetId，再换成 data URI / OSS 签名地址。
+    if (
+      direct.startsWith("/api/v2/files/content?") ||
+      direct.startsWith("asset://workspace/")
+    ) {
+      return direct;
+    }
     const markdownImage = direct.match(/!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)/i);
     return markdownImage?.[1];
   }

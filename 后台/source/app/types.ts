@@ -1,4 +1,18 @@
-export type AppView = "canvas" | "assets" | "capabilities";
+export type AppView =
+  | "brain"
+  | "tasks"
+  | "abilities"
+  | "agents"
+  | "capabilities"
+  | "apps"
+  | "workflows"
+  | "factory"
+  | "developer"
+  | "marketplace"
+  | "canvas"
+  | "assets"
+  | "models"
+  | "trash";
 
 export interface AccountUser {
   id: string;
@@ -224,6 +238,8 @@ export interface ModelConnection {
   createdBy?: string;
   ownerScope?: "personal" | "administrator";
   accessScope?: "personal" | "workspace";
+  /** 小逻官方模型：由管理员在后台维护，所有用户可见可用 */
+  official?: boolean;
   canManage?: boolean;
 }
 
@@ -278,7 +294,8 @@ export type ModelProtocol =
   | "ark"
   | "async-video"
   | "local-diffusion"
-  | "generic-rest";
+  | "generic-rest"
+  | "doc-rest";
 
 export interface InstalledPackage {
   id: string;
@@ -315,6 +332,13 @@ export interface InstalledPackage {
   availabilitySource?: "owned" | "added";
   canManage?: boolean;
   manifest?: Record<string, unknown>;
+  /** 插件三处存储落点（源码 / 运行程序 / 安装包），由服务端按当前机器目录算好 */
+  storage?: {
+    root: string;
+    source?: string;
+    build?: string;
+    artifact?: string;
+  };
 }
 
 export interface PackageInstallResult {
@@ -547,6 +571,7 @@ export type AssetKind =
   | "audio"
   | "document"
   | "archive"
+  | "project"
   | "other";
 
 export interface FileSystemAsset {
@@ -585,6 +610,33 @@ export interface ChatMessage {
   resultKind?: NodeKind;
   /** 结果资产快照地址：节点被删/重载后缩略图仍可渲染（2026-09-23） */
   resultAssetUrl?: string;
+  /** 许愿式组队结果：团队卡展示用 */
+  team?: WishTeam;
+}
+
+/** 许愿式组队：DCE 设计的团队成员（复用现成 Agent/Skill 或现场新建） */
+export interface WishTeamMember {
+  position: string;
+  name: string;
+  kind?: string;
+  /** planning | execution | review */
+  role?: string;
+  /** reused | created | missing | failed */
+  origin?: string;
+  responsibility?: string;
+  packageId?: string;
+  capabilityId?: string | null;
+  authoring?: { mode: "llm" | "template"; modelId?: string };
+  error?: string;
+}
+
+export interface WishTeam {
+  company: string;
+  workflow?: string[];
+  members: WishTeamMember[];
+  completionCriteria?: string[];
+  created: number;
+  reused: number;
 }
 
 export interface ChatAttachment {
@@ -597,6 +649,16 @@ export interface ChatAttachment {
   sourceNodeId?: string;
 }
 
+export interface PlanTaskRouting {
+  /** matched=复用已有 Agent；created=DCE 新建；unmatched=保留原生能力/待执行时再判定 */
+  status: "matched" | "created" | "unmatched";
+  policy: "agent-router.v1" | "dce.auto" | "dce.fallback" | "rebuild.exact" | "team.member";
+  score?: number;
+  reasons: string[];
+  createdKind?: "agent" | "skill";
+  createdPackageId?: string;
+}
+
 export interface PlanTask {
   id: string;
   title: string;
@@ -605,13 +667,108 @@ export interface PlanTask {
   kind: NodeKind;
   dependsOn: string[];
   parameters?: Record<string, unknown>;
+  /** 路由出的可执行能力 DB id（Agent/Skill 均可） */
+  capabilityId?: string;
+  agentPackageId?: string;
+  agentName?: string;
+  routing?: PlanTaskRouting;
+  /** 该任务产出哪几条交付物（1-based 序号，对应 IntentPlan.deliverables） */
+  deliverableRefs?: number[];
+  /** 该任务承接哪些验收标准（对应 IntentPlan.acceptance[].id） */
+  acceptanceRefs?: string[];
 }
+
+/** 目标合同校验结果：交付物覆盖率 / 验收映射率 / 验收可判定率 */
+export interface GoalContractCheck {
+  deliverableCoverage: number;
+  acceptanceCoverage: number;
+  taskCoverage: number;
+  verifiableRate: number;
+  issues: string[];
+  /** 自动拆解粗粒度任务后新增的任务数 */
+  decomposedTasks?: number;
+}
+
+/** 结构化量化目标（时长、数量、尺寸、比例、预算、截止时间等） */
+export type QuantTarget = string;
 
 export interface IntentGap {
   id: string;
-  field: "deliverable" | "audience" | "duration" | "format" | "constraints";
+  field: "deliverable" | "audience" | "duration" | "format" | "constraints" | "source" | "platform";
   question: string;
   required: boolean;
+}
+
+export interface IntentPlanRoutingSummary {
+  policy: "auto";
+  matched: number;
+  created: number;
+  unmatched: number;
+}
+
+/** 愿望单验收项：执行后由 Result Evaluator 逐条判定 */
+export interface WishAcceptanceItem {
+  id: string;
+  text: string;
+  kind: "content" | "format" | "constraint";
+}
+
+/** 愿望单：把用户的一句话愿望固化为交付物 + 约束 + 验收标准（许愿式 AI 一等对象） */
+export interface WishSpec {
+  goal: string;
+  deliverables: string[];
+  constraints: string[];
+  acceptance: WishAcceptanceItem[];
+}
+
+/** 用户表达的类型：聊天回应 / 讨论思路 / 要求执行 */
+export type WishInteraction = "chat" | "think" | "execute";
+
+/** 愿望理解槽位：把目标、交付物、约束等逐项标注来源与置信度，供用户确认 */
+export interface WishSlot {
+  field:
+    | "goal"
+    | "deliverable"
+    | "audience"
+    | "platform"
+    | "duration"
+    | "format"
+    | "constraints"
+    | "acceptance";
+  value: string;
+  source: "user" | "inferred" | "default";
+  confidence: number;
+  required: boolean;
+}
+
+/** 续聊修改：上一版与这一版计划逐项对比 */
+export interface WishRevisionChange {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+}
+
+/** 互斥约束冲突（时长 / 画幅 / 平台 / 受众） */
+export interface WishConflict {
+  field: string;
+  label: string;
+  before: string;
+  after: string;
+  question: string;
+}
+
+export interface WishRevisionInfo {
+  /** 相对上一版计划发生变化的项 */
+  changes: WishRevisionChange[];
+  /** 检测到的互斥冲突 */
+  conflicts: WishConflict[];
+  /** 跨任务目标变更：任务新增/删除/改目标追溯 */
+  taskChanges?: {
+    added: string[];
+    removed: string[];
+    changed: Array<{ before: string; after: string }>;
+  };
 }
 
 export interface IntentPlan {
@@ -619,6 +776,32 @@ export interface IntentPlan {
   tasks: PlanTask[];
   estimate: string;
   warning?: string;
+  routing?: IntentPlanRoutingSummary;
+  /** 愿望单：确认计划时一并展示并随运行下发给 Result Evaluator */
+  deliverables?: string[];
+  constraints?: string[];
+  acceptance?: WishAcceptanceItem[];
+  /** 愿望描述三件套：交互类型 / 理解置信度 / AI 推测的前提 / 待确认问题 */
+  interaction?: WishInteraction;
+  confidence?: number;
+  assumptions?: string[];
+  clarification?: IntentGap[];
+  /** 愿望理解槽位（含来源与置信度） */
+  slots?: WishSlot[];
+  /** 续聊修改信息：与上一版计划的差异与冲突（只读展示） */
+  revision?: WishRevisionInfo;
+  /** 规划时参考过的历史经验摘要（只读展示，不参与执行） */
+  experienceNotes?: string[];
+  /** 本次计划继承的用户长期偏好（只读展示） */
+  preferenceNotes?: string[];
+  /** 用户在单轮表达里自我改口后的最终取值（只读展示） */
+  corrections?: WishRevisionChange[];
+  /** 置信度校准依据（模型置信度被下调时说明原因） */
+  confidenceNotes?: string[];
+  /** 目标合同硬性校验结果（交付物覆盖、验收映射、可判定率） */
+  goalContract?: GoalContractCheck;
+  /** 从目标/约束/验收中抽出的量化条件，避免只存在自由文本里 */
+  quantTargets?: QuantTarget[];
 }
 
 export type RunState =

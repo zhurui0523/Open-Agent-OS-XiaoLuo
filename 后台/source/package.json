@@ -1,7 +1,7 @@
 {
   "name": "xiaoluo-agent-os",
   "version": "0.1.0",
-  "description": "小逻Agent OS——以意图驱动的 AI 工作台",
+  "description": "open AI agent OS——以意图驱动的 AI 工作台",
   "private": true,
   "packageManager": "pnpm@11.9.0",
   "engines": {
@@ -24,7 +24,11 @@
     "local:mysql:stop": "node --env-file=.env.local-dev scripts/local-mysql.mjs stop",
     "local:mysql:status": "node --env-file=.env.local-dev scripts/local-mysql.mjs status",
     "build": "vinext build",
+    "protocol:gen": "node scripts/gen-agent-protocol.mjs",
+    "protocol:check": "node scripts/gen-agent-protocol.mjs --check",
     "canvas:benchmark": "tsx scripts/benchmark-canvas.mjs",
+    "eval:wish-replay": "tsx scripts/wish-replay-eval.mjs",
+    "eval:goal-contract": "tsx scripts/goal-contract-eval.mjs",
     "cloud:verify": "node scripts/verify-cloud-services.mjs",
     "admin:bootstrap": "node --env-file=.env.local scripts/bootstrap-system-admin.mjs",
     "start": "vinext start",
@@ -49,9 +53,12 @@
     "dev:login": "node --env-file=.env.local-dev scripts/start-login-detached.mjs"
   },
   "dependencies": {
+    "@erseco/mind-elixir-export-svg": "^0.3.0",
+    "@mind-elixir/export-mindmap": "^0.1.11",
     "ali-oss": "^6.23.0",
     "drizzle-orm": "0.45.2",
     "lucide-react": "0.468.0",
+    "mind-elixir": "6.0.0",
     "mysql2": "^3.23.1",
     "next": "16.2.11",
     "react": "19.2.6",

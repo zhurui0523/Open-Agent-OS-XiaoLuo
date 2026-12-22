@@ -16,14 +16,14 @@ import {
 
 test("schema 覆盖引擎全部预算档位，默认值与引擎实现一致", () => {
   const defaults = defaultConfig();
-  assert.equal(defaults["agent.maxStepsPerTurn"], 40);
-  assert.equal(defaults["agent.tokenBudgetSoft"], 120000);
-  assert.equal(defaults["agent.tokenBudgetHard"], 200000);
+  assert.equal(defaults["agent.maxStepsPerTurn"], 80);
+  assert.equal(defaults["agent.tokenBudgetSoft"], 160000);
+  assert.equal(defaults["agent.tokenBudgetHard"], 300000);
   assert.equal(defaults["agent.contextBudget"], 140000);
   assert.equal(defaults["agent.maxCompactsPerTurn"], 3);
   assert.equal(defaults["agent.maxToolResultChars"], 4000);
-  assert.equal(defaults["agent.turnWallClockSoftMs"], 600000);
-  assert.equal(defaults["agent.turnWallClockHardMs"], 1500000);
+  assert.equal(defaults["agent.turnWallClockSoftMs"], 900000);
+  assert.equal(defaults["agent.turnWallClockHardMs"], 2400000);
   assert.equal(defaults["security.approvalMode"], "on-request");
   assert.equal(defaults["security.networkDefault"], "open");
   assert.equal(defaults["security.winMic"], "auto");
@@ -141,13 +141,14 @@ test("配置面板已接到设置页：读 GET / 存 PUT，环境变量覆盖的
 
   const center = readFileSync(new URL("../app/components/settings-center.tsx", import.meta.url), "utf8");
   assert.match(center, /import \{ AgentConfigPanel/);
-  assert.match(center, /\{tab === "agent" && <AgentConfigPanel \/>\}/);
-  assert.match(center, /selectTab\("agent"\)/);
+  assert.match(center, /\{tab === "agent-ops" && \(/);
+  assert.match(center, /<AgentConfigPanel \/>/);
+  assert.match(center, /selectTab\("agent-ops"\)/);
 });
 
 test("validateValue 单值口径：数字/枚举/超长字符串", () => {
   assert.deepEqual(validateValue("agent.maxStepsPerTurn", "12").ok, true);
-  assert.equal(validateValue("agent.maxStepsPerTurn", "abc").value, 40);
+  assert.equal(validateValue("agent.maxStepsPerTurn", "abc").value, 80);
   assert.equal(validateValue("security.approvalMode", "granular").value, "granular");
   assert.equal(validateValue("security.winMic", "auto").value, "auto");
   assert.equal(validateValue("workspace.root", "x".repeat(600)).ok, false);

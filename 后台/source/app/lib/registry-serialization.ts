@@ -22,6 +22,8 @@ import {
   modelAccessScope,
   packageAccessScope,
 } from "./registry-access";
+import { pluginStoragePaths } from "./plugin-storage";
+import { isOfficialModelUi } from "./official-models";
 
 type PackageRow = typeof packages.$inferSelect;
 type CapabilityRow = typeof packageCapabilities.$inferSelect;
@@ -99,6 +101,18 @@ export function serializePackage(
       uiSchema: item.uiSchema ?? {},
       ports: item.ports ?? [],
     })),
+    ...(row.packageType === "plugin"
+      ? {
+          storage: pluginStoragePaths({
+            packageKey: row.packageKey,
+            version: row.version,
+            integritySha256: row.integritySha256,
+            workspaceId: row.workspaceId,
+            sourceKind: manifest?.source?.kind,
+            sourcePath: manifest?.source?.path,
+          }),
+        }
+      : {}),
   };
 }
 
@@ -156,6 +170,7 @@ export function serializeModel(
   return {
     id: row.id,
     name: row.name,
+    official: isOfficialModelUi(uiSchema),
     provider: row.protocol,
     createdAt: row.createdAt
       ? new Date(row.createdAt).toISOString()

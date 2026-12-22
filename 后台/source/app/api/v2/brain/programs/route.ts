@@ -9,6 +9,7 @@ import { jsonError, requireUser } from "../../../../lib/auth";
 import { enforceRateLimit } from "../../../../lib/rate-limit";
 import {
   listPrograms,
+  purgeExpiredTrashedPrograms,
   saveProgram,
   type SaveProgramInput,
 } from "../../../../lib/brain-programs";
@@ -22,6 +23,7 @@ export async function GET(request: Request) {
       max: 240,
       windowMs: 60_000,
     });
+    await purgeExpiredTrashedPrograms(user.id);
     return Response.json(await listPrograms(user.id));
   } catch (error) {
     return jsonError(error, "列出小逻程序库失败");

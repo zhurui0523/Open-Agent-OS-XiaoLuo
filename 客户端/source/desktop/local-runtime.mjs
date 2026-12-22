@@ -952,7 +952,8 @@ export async function handleDeployPayload(payload) {
     const name = String(payload?.name ?? "").trim();
     const slug = (name.replace(/[^\w\u4e00-\u9fa5-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40)) || "program";
     const dir = slug + "-" + Date.now().toString(36);
-    const base = join(await ensureWorkspace(), dir);
+    const root = await ensureWorkspace();
+    const base = join(root, dir);
     await mkdir(base, { recursive: true });
     let total = 0;
     for (const f of files) {
@@ -967,7 +968,7 @@ export async function handleDeployPayload(payload) {
       await mkdir(dirname(abs), { recursive: true });
       await writeFile(abs, content, "utf8");
     }
-    return { dir, fileCount: files.length };
+    return { dir, path: base, fileCount: files.length };
   } catch (error) {
     return { error: "本机落盘失败：" + (error instanceof Error ? error.message : String(error)) };
   }

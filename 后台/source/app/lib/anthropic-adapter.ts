@@ -14,7 +14,13 @@ interface WireToolCall {
 
 export interface WireMessage {
   role: WireRole;
-  content: string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }>;
+  content:
+    | string
+    | Array<
+        | { type: "text"; text: string }
+        | { type: "image_url"; image_url: { url: string } }
+        | { type: "input_audio"; input_audio: { data: string; format: string } }
+      >;
   tool_calls?: WireToolCall[];
   tool_call_id?: string;
   name?: string;
@@ -75,6 +81,13 @@ function toAnthropicMessages(messages: WireMessage[]): Array<{ role: "user" | "a
             const url = part.image_url?.url ?? "";
             const dm = /^data:([^;]+);base64,([\s\S]+)$/.exec(url);
             if (dm) blocks.push({ type: "image", source: { type: "base64", media_type: dm[1], data: dm[2] } });
+          } else if (part && part.type === "input_audio") {
+            // Anthropic messages 协议没有 input_audio 块：显式降级为占位说明，不静默吞掉
+            const bytes = part.input_audio?.data?.length ?? 0;
+            blocks.push({
+              type: "text",
+              text: `[音频输入 ${part.input_audio?.format ?? "audio"}，base64 ${bytes} 字节；当前 Anthropic 通道不接收音频块]`,
+            });
           } else {
             blocks.push({ type: "text", text: String((part as { text?: string }).text ?? "") });
           }

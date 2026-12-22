@@ -7,18 +7,15 @@ import {
   BrowserWindow,
   clipboard,
   desktopCapturer,
-  dialog,
   ipcMain,
   Menu,
+  nativeImage,
   session,
   shell,
+  Tray,
 } from "electron";
 import { handleCommandPayload, handleDeployPayload, handleFsPayload, handleFetchPayload, handleServicePayload, initLocalRuntime, shutdownLocalServices, cancelAllCommands } from "./local-runtime.mjs";
-import { handleMcpPayload, initMcpRuntime, setElicitationHandler, shutdownMcp } from "./mcp-runtime.mjs";
-import { initMcpOAuth } from "./mcp-oauth.mjs";
-import { initWebDriver, handleWebDriverPayload, shutdownWebDriver } from "./webdrive-runtime.mjs"; // WEB-DRIVE-WIRED
-import { initUia, handleUiaPayload } from "./uia-runtime.mjs"; // UIA-WIRED
-import { initSsh, handleSshPayload } from "./ssh-runtime.mjs"; // SSH-WIRED
+import { handleMcpPayload, initMcpRuntime, shutdownMcp } from "./mcp-runtime.mjs";
 import { handleAppServerPayload, initAppServerIpc, shutdownAppServer } from "./app-server-ipc.mjs"; // P21-import
 import { registerLocalAiIpc, shutdownLocalAi } from "./local-ai/ipc.mjs";
 import { initAppData } from "./app-data.mjs";
@@ -139,6 +136,54 @@ let healthUrl = appUrl
   : null;
 
 let mainWindow = null;
+// 关闭窗口 = 收进托盘（与豆包等一致），只有托盘菜单「退出」才真正结束进程
+let tray = null;
+let isQuitting = false;
+// 只有「收进托盘后又被唤起」才算一次新的打开；窗口只是被别的窗口挡住时不算
+let hiddenToTray = false;
+
+function showMainWindow() {
+  if (!mainWindow) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  const reopened = hiddenToTray;
+  hiddenToTray = false;
+  mainWindow.show();
+  mainWindow.focus();
+  if (reopened && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("desktop:window-reopened");
+    logDesktopEvent("window_reopened_from_tray");
+  }
+}
+
+function ensureTray() {
+  if (tray) return;
+  try {
+    const source = existsSync(iconPath) ? nativeImage.createFromPath(iconPath) : null;
+    const image = source && !source.isEmpty() ? source.resize({ width: 16, height: 16 }) : nativeImage.createEmpty();
+    tray = new Tray(image);
+    tray.setToolTip(copy.windowTitle || "小逻 Agent OS");
+    tray.on("click", showMainWindow);
+    tray.on("double-click", showMainWindow);
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: "显示主窗口", click: showMainWindow },
+        { type: "separator" },
+        {
+          label: "退出小逻 Agent OS",
+          click: () => {
+            isQuitting = true;
+            app.quit();
+          },
+        },
+      ]),
+    );
+  } catch (error) {
+    logDesktopEvent(`tray_failed ${error?.message || error}`);
+  }
+}
 let startupPromise = null;
 let lastAutoReloadAt = 0;
 let crashRecentTimes = [];
@@ -153,114 +198,6 @@ let lastStatus = {
 app.setName(copy.appName);
 initLocalRuntime(app.getPath("userData"));
 initMcpRuntime(join(app.getPath("userData"), "brain-workspace", "workspace"));
-initMcpOAuth(join(app.getPath("userData"), "mcp-auth")); // OAuth 凭据目录（600 权限）
-
-/**
- * MCP elicitation（学 Codex `elicitation.rs`）：服务器在工具执行中途反过来问用户。
- *  - url 模式：确认后开系统浏览器；
- *  - 表单模式：没有必填字段就一次确认，有必填字段给一个最小表单窗口；
- *  - 用户关窗/拒绝 → cancel/decline，绝不替用户同意。
- */
-function askElicitation(ctx) {
-  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? undefined;
-  if (ctx.mode === "url") {
-    return dialog
-      .showMessageBox(parent, {
-        type: "question",
-        title: "MCP 需要你确认",
-        message: ctx.message || "MCP 服务器请求在浏览器里完成一步确认",
-        detail: ctx.url,
-        buttons: ["打开并同意", "拒绝"],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-      })
-      .then(async ({ response }) => {
-        if (response !== 0) return { action: "decline", reason: "老板拒绝" };
-        if (ctx.url) await shell.openExternal(ctx.url);
-        return { action: "accept" };
-      });
-  }
-  const properties = (ctx.requestedSchema && ctx.requestedSchema.properties) || {};
-  const required = Array.isArray(ctx.requestedSchema && ctx.requestedSchema.required) ? ctx.requestedSchema.required : [];
-  const fields = Object.entries(properties);
-  if (!fields.length) {
-    return dialog
-      .showMessageBox(parent, {
-        type: "question",
-        title: "MCP 需要你确认",
-        message: ctx.message || "MCP 服务器需要老板确认这一步",
-        buttons: ["同意", "拒绝"],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-      })
-      .then(({ response }) => (response === 0 ? { action: "accept", content: {} } : { action: "decline", reason: "老板拒绝" }));
-  }
-  return new Promise((resolve) => {
-    const win = new BrowserWindow({
-      width: 520,
-      height: Math.min(680, 180 + fields.length * 66),
-      parent,
-      modal: Boolean(parent),
-      show: false,
-      title: "小逻 · MCP 需要你补充信息",
-      webPreferences: { nodeIntegration: true, contextIsolation: false, sandbox: false },
-    });
-    const channel = "xiaoluo-elicit-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      ipcMain.removeAllListeners(channel);
-      if (!win.isDestroyed()) win.destroy();
-      resolve(value);
-    };
-    ipcMain.once(channel, (_event, content) => {
-      finish(content === null || typeof content !== "object" ? { action: "decline", reason: "老板取消" } : { action: "accept", content });
-    });
-    win.on("closed", () => finish({ action: "cancel", reason: "老板关闭了表单" }));
-    const fieldHtml = fields
-      .map(([key, desc]) => {
-        const d = desc && typeof desc === "object" ? desc : {};
-        const isRequired = required.includes(key);
-        const label = (d.title || key) + (isRequired ? " *" : "");
-        const inputId = "f_" + key.replace(/[^A-Za-z0-9_-]/g, "_");
-        let control = "";
-        if (Array.isArray(d.enum)) {
-          control = "<select id=\"" + inputId + "\">" + d.enum.map((v) => "<option value=\"" + String(v) + "\">" + String(v) + "</option>").join("") + "</select>";
-        } else if (d.type === "boolean") {
-          control = "<input type=\"checkbox\" id=\"" + inputId + "\">";
-        } else if (d.type === "number" || d.type === "integer") {
-          control = "<input type=\"number\" id=\"" + inputId + "\">";
-        } else {
-          control = "<input type=\"text\" id=\"" + inputId + "\">";
-        }
-        return "<label class=\"row\" data-key=\"" + key + "\" data-type=\"" + (d.type || "string") + "\" data-enum=\"" + (Array.isArray(d.enum) ? "1" : "") + "\"><span>" + label + "</span>" + control + (d.description ? "<em>" + String(d.description) + "</em>" : "") + "</label>";
-      })
-      .join("");
-    const html =
-      "<html><meta charset=\"utf-8\"><style>body{font-family:system-ui,'Microsoft YaHei',sans-serif;padding:18px 20px;margin:0}h2{font-size:15px;margin:0 0 6px}p{font-size:13px;color:#555;margin:0 0 14px;white-space:pre-wrap}.row{display:block;margin:0 0 12px}span{display:block;font-size:13px;margin-bottom:4px}input[type=text],input[type=number],select{width:100%;box-sizing:border-box;padding:7px 9px;border:1px solid #cfd3d8;border-radius:6px;font-size:13px}em{display:block;font-size:12px;color:#888;font-style:normal;margin-top:3px}footer{display:flex;gap:10px;justify-content:flex-end;margin-top:8px}button{padding:7px 16px;border-radius:6px;border:1px solid #cfd3d8;background:#fff;font-size:13px;cursor:pointer}button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff}</style><body><h2>MCP 服务器请求你补充信息</h2><p>" +
-      String(ctx.message || "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]) +
-      "</p><main>" +
-      fieldHtml +
-      "</main><footer><button id=\"cancel\">取消</button><button class=\"primary\" id=\"ok\">提交</button></footer><script>" +
-      "const {ipcRenderer}=require('electron');" +
-      "document.getElementById('cancel').onclick=()=>ipcRenderer.send('" + channel + "',null);" +
-      "document.getElementById('ok').onclick=()=>{const out={};let bad='';" +
-      "for(const row of document.querySelectorAll('label.row')){const key=row.getAttribute('data-key');const type=row.getAttribute('data-type');const isEnum=row.getAttribute('data-enum')==='1';const el=row.querySelector('input,select');" +
-      "if(type==='boolean'){out[key]=el.checked;continue;} if(!el.value){continue;}" +
-      "if(isEnum){out[key]=el.value;continue;} if(type==='number'||type==='integer'){const n=Number(el.value); if(!Number.isFinite(n)||(type==='integer'&&!Number.isInteger(n))){bad=key;break;} out[key]=n;continue;} out[key]=el.value;}" +
-      "if(bad){document.querySelector('p').textContent='字段 '+bad+' 不是合法数字';return;}" +
-      "ipcRenderer.send('" + channel + "',out);};</script></body></html>";
-    win.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
-    win.once("ready-to-show", () => win.show());
-  });
-}
-app.whenReady().then(() => setElicitationHandler(askElicitation));
-initWebDriver(app.getPath("userData")); // WEB-DRIVE
-initUia(app.getPath("userData")); // UIA
-initSsh(app.getPath("userData")); // SSH
 registerLocalAiIpc();
 // DATA-DIR 存储位置设置：配置落 userData/data-dir.json
 initAppData(app.getPath("userData"));
@@ -585,6 +522,9 @@ function createWindow() {
     autoHideMenuBar: true,
     backgroundColor: "#f6f8fc",
     icon: existsSync(iconPath) ? iconPath : undefined,
+    // 自绘标题栏：去掉系统原生细标题栏，改用页面内 56px 顶栏（与桌面端一致）
+    titleBarStyle: "hidden",
+    titleBarOverlay: { color: "#ffffff", symbolColor: "#1c1c24", height: 56 },
     webPreferences: {
       preload: join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -595,6 +535,14 @@ function createWindow() {
     },
   });
 
+  /* 自绘 56px 顶栏：页面整体下移，顶部留出可拖窗的标题带（窗口按钮由 overlay 绘制） */
+  const TITLEBAR_CSS = ":root { --xl-tb: 56px; }\naside.os-sidebar { top: var(--xl-tb) !important; height: calc(100vh - var(--xl-tb)) !important; }\nheader.os-topbar { top: var(--xl-tb) !important; }\nmain.app-main { top: calc(var(--xl-tb) + 48px) !important; height: calc(100vh - var(--xl-tb) - 48px) !important; }\n.canvas-view > .intent-dock { top: var(--xl-tb) !important; }\n.app-shell.is-brain-view aside.brain-rail { top: var(--xl-tb) !important; }\nbody::before { content: \"小逻Agent OS\"; position: fixed; top: 0; left: 0; right: 0; z-index: 3000;\n  height: var(--xl-tb); display: flex; align-items: center; padding: 0 150px 0 58px;\n  background: #ffffff; border-bottom: 1px solid #ededf4;\n  color: #17161c; font-family: inherit; font-size: 13px; font-weight: 600; letter-spacing: 0.01em;\n  -webkit-app-region: drag; pointer-events: none; }\nbody::after { content: \"\"; position: fixed; top: 16px; left: 22px; width: 24px; height: 24px; border-radius: 8px;\n  background-color: #7c4dea;\n  background-image: linear-gradient(#fff,#fff), linear-gradient(#fff,#fff), linear-gradient(#fff,#fff), linear-gradient(#fff,#fff);\n  background-size: 5px 5px; background-repeat: no-repeat;\n  background-position: 5px 5px, 14px 5px, 5px 14px, 14px 14px;\n  z-index: 3001; pointer-events: none; }";
+  const paintTitleBar = () => {
+    try { mainWindow?.webContents.insertCSS(TITLEBAR_CSS).catch(() => {}); } catch {}
+  };
+  mainWindow.webContents.on("did-finish-load", paintTitleBar);
+  mainWindow.webContents.on("did-navigate-in-page", () => setTimeout(paintTitleBar, 120));
+
   Menu.setApplicationMenu(null);
   session.defaultSession.setPermissionRequestHandler(
     (_webContents, _permission, callback) => callback(false),
@@ -602,6 +550,14 @@ function createWindow() {
   session.defaultSession.setPermissionCheckHandler(() => false);
 
   mainWindow.once("ready-to-show", () => mainWindow?.show());
+  mainWindow.on("close", (event) => {
+    if (isQuitting) return;
+    event.preventDefault();
+    hiddenToTray = true;
+    mainWindow?.hide();
+    ensureTray();
+    logDesktopEvent("window_hidden_to_tray");
+  });
   mainWindow.webContents.on("page-title-updated", (event) => {
     event.preventDefault();
     mainWindow?.setTitle(copy.windowTitle);
@@ -884,41 +840,9 @@ ipcMain.handle("brain:fs", (_event, payload) => handleFsPayload(payload));
 ipcMain.handle("brain:services", (_event, payload) => handleServicePayload(payload));
 ipcMain.handle("brain:deploy", (_event, payload) => handleDeployPayload(payload));
 ipcMain.handle("brain:fetch", (_event, payload) => handleFetchPayload(payload));
-ipcMain.handle("brain:mcp", (_event, payload) =>
-  handleMcpPayload({
-    ...(payload || {}),
-    // OAuth 授权要靠系统浏览器：函数不能跨 IPC 传，所以由主进程注入
-    opener: async (url) => { await shell.openExternal(url); },
-  }),
-);
+ipcMain.handle("brain:mcp", (_event, payload) => handleMcpPayload(payload));
 ipcMain.handle("brain:browser", (_event, payload) => handleBrowserPayload(payload)); // VISION-OPS
 ipcMain.handle("brain:desktop", (_event, payload) => handleDesktopPayload(payload)); // DESKTOP-OPS
-// WEB-DRIVE：外部浏览器 DOM 控制（CDP 接管系统 Edge/Chrome）。变更类动作受"允许小逻控制本机"开关门控。
-ipcMain.handle("brain:webdrive", (_event, payload) => {
-  const act = String((payload && payload.action) || "");
-  if (act !== "status" && act !== "close" && !desktopControlEnabled()) {
-    return { error: "外部浏览器控制未开启：请先在客户端设置里打开「允许小逻控制本机」开关" };
-  }
-  return handleWebDriverPayload(payload);
-});
-// UIA：Windows UI Automation 桌面控件语义识别（枚举窗口/控件树、按 名称/AutomationId/控件类型 定位并语义操作）。
-// read 类动作（windows/tree/find）只读放行；mutate 类（invoke/setvalue/focus）受"允许小逻控制本机"开关门控。
-ipcMain.handle("brain:uia", (_event, payload) => {
-  const act = String((payload && payload.action) || "");
-  const readOnly = act === "windows" || act === "tree" || act === "find";
-  if (!readOnly && !desktopControlEnabled()) {
-    return { error: "桌面控件操作未开启：请先在客户端设置里打开「允许小逻控制本机」开关" };
-  }
-  return handleUiaPayload(payload);
-});
-// SSH：远程执行工作区（走系统 OpenSSH 客户端，只密钥认证，绝不存密码）。exec/test 受"允许小逻控制本机"开关门控。
-ipcMain.handle("brain:ssh", (_event, payload) => {
-  const act = String((payload && payload.action) || "");
-  if (act !== "status" && !desktopControlEnabled()) {
-    return { error: "SSH 远程执行未开启：请先在客户端设置里打开「允许小逻控制本机」开关" };
-  }
-  return handleSshPayload(payload);
-});
 ipcMain.handle("brain:appserver", (_event, payload) => handleAppServerPayload(payload)); // P21-ipc
 ipcMain.handle("desktop:get-status", () => lastStatus);
 // SERVER-URL 设置页「运行模式」自定义连接地址（status/test/set，应用后自动重启）
@@ -937,6 +861,66 @@ ipcMain.handle("desktop:write-clipboard", (_event, payload) => {
     return { ok: true };
   } catch (error) {
     return { ok: false, error: String(error) };
+  }
+});
+// SAVE-FILE：标注图等“下载”直接落到系统下载目录，并把真实路径回给页面
+ipcMain.handle("desktop:save-file", (_event, payload) => {
+  try {
+    const dataUrl = String(payload?.dataUrl || "");
+    const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(dataUrl);
+    if (!match) return { ok: false, error: "数据格式不支持" };
+    const buffer = match[2]
+      ? Buffer.from(match[3], "base64")
+      : Buffer.from(decodeURIComponent(match[3]), "utf8");
+    const downloads = app.getPath("downloads");
+    mkdirSync(downloads, { recursive: true });
+    const safeName =
+      String(payload?.fileName || "下载")
+        .replace(/[\\/:*?"<>|]+/g, "_")
+        .slice(0, 120) || "下载";
+    const dot = safeName.lastIndexOf(".");
+    const base = dot > 0 ? safeName.slice(0, dot) : safeName;
+    const ext = dot > 0 ? safeName.slice(dot) : "";
+    let filePath = join(downloads, `${base}${ext}`);
+    for (let index = 1; existsSync(filePath) && index < 500; index += 1) {
+      filePath = join(downloads, `${base} (${index})${ext}`);
+    }
+    writeFileSync(filePath, buffer);
+    return { ok: true, path: filePath };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+});
+// 在资源管理器中定位刚保存的文件
+ipcMain.handle("desktop:reveal-path", (_event, payload) => {
+  try {
+    const target = String(payload?.path || "").trim();
+    if (!target) return { ok: false, error: "缺少路径" };
+    shell.showItemInFolder(target);
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+});
+// 标注器这类沉浸视图：进出系统全屏，顺带收起右上角的最小化/最大化/关闭按钮
+ipcMain.handle("desktop:set-fullscreen", (event, payload) => {
+  try {
+    const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+    if (!win) return { ok: false, error: "窗口未就绪" };
+    const next = Boolean(payload?.fullscreen);
+    if (win.isFullScreen() !== next) win.setFullScreen(next);
+    return { ok: true, fullscreen: next };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 });
 ipcMain.handle("desktop:retry", async () => {
@@ -968,9 +952,7 @@ if (!hasSingleInstanceLock) {
 } else {
   app.on("second-instance", () => {
     if (!mainWindow) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
+    showMainWindow();
   });
 
   app.whenReady().then(async () => {
@@ -987,6 +969,7 @@ if (!hasSingleInstanceLock) {
     }
 
     createWindow();
+    ensureTray();
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
@@ -994,9 +977,13 @@ if (!hasSingleInstanceLock) {
 }
 
 app.on("before-quit", () => {
+  isQuitting = true;
+  if (tray) {
+    tray.destroy();
+    tray = null;
+  }
   shutdownLocalServices();
   shutdownMcp();
-  shutdownWebDriver(); // WEB-DRIVE
   shutdownLocalAi();
 shutdownAppServer(); // P21-quit
 });

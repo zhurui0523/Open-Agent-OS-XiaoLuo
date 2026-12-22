@@ -28,11 +28,21 @@
 
 import { buildChatToolSchemas } from "./chat-tools";
 import { searchTools } from "./tool-search";
+import { listAppAdapters, callAppAdapterTool } from "../../../lib/app-bridge";
 import { applyEditHunks, applyContextHunks, parsePatch, type EditHunk } from "./patch";
 import { parseHooks, hookMatches, fillCommand, type HookRule, type HookEvent } from "./hooks";
+import { normalizeManifestHooks } from "./hooks";
 import { parseGuardianConfig, runGuardianReview, type GuardianVerdict } from "./guardian";
 import { startSpan, newTraceId, tracesEnabled } from "./trace";
-import { AgentBoard, resolveAgentRole } from "./agent-organization";
+import { runToolPipeline } from "./tool-pipeline";
+import { toolSideEffectOf, type ToolLifecycleEvent } from "./tool-recovery";
+import {
+  COMPACTION_PROMPT_ADDON,
+  applyCompactionAnchors,
+  extractCompactionAnchors,
+  formatCompactionAnchors,
+} from "./context-compaction";
+import { AGENT_ROLES, AgentBoard, resolveAgentRole, type AgentGraphSnapshot } from "./agent-organization";
 import { truncateToolResult } from "./truncation";
 import {
   DEFAULT_CHAT_AGENT_CONFIG,
@@ -44,7 +54,15 @@ import {
   type ChatTurnOutcome,
   type ChatUIKind,
   type ReviewFinding,
+  type WorkTaskEvaluationOutcome,
 } from "./agent-ports";
+import type { WorkGoalContract } from "../../../lib/work-goal-contract";
+import {
+  buildWorkTaskFacts,
+  evaluateAcceptanceContract,
+  workContractToWishSpec,
+} from "../../../lib/result-acceptance";
+import { collectMediaVisualFailures } from "../../../lib/media-quality-audit";
 import type {
   AddMemoryArgs,
   BrowsePageArgs,
@@ -64,6 +82,7 @@ import type {
   GrepFilesArgs,
   ListDirArgs,
   PreviewCodeArgs,
+  PublishPluginArgs,
   ReadFileArgs,
   RunCommandArgs,
   WriteStdinArgs,
@@ -88,11 +107,12 @@ import type {
   WebReplayArgs, // RECORD-AGENT
   ReviewCodeArgs, // REVIEW-AGENT
   SshExecArgs, // SSH-AGENT
+  VerifyPreviewArgs, // VERIFY-PREVIEW
 } from "./chat-tools";
 import { buildPreviewDocument, isPreviewable, smokeCheckPreview } from "./preview";
 import { buildMemorySection, isDuplicateMemory, sanitizeMemoryText } from "./memory-store";
 import { buildRuntimeCapsSection } from "./prompts";
-import { buildSkillHint, selectSkills } from "./skill-selection";
+import { buildSkillHint, parseSkillCatalog, selectSkills, type SkillEntry } from "./skill-selection";
 import type { PreviewDocument } from "./preview";
 import { checkArtifactRefs, scanCodeRisk, summarizeCodeArtifact, validateCodeResult } from "./code";
 import { closingCheck, looksLikeBuildRequest } from "./validate";
@@ -102,12 +122,13 @@ import { buildDeliveryPackage, manifestToJson, renderDeliveryMarkdown } from "./
 import { EvidenceLedger } from "./evidence";
 import { Journal } from "./journal";
 import { CollabLedger } from "./collab";
-import { renderDebateResult, runDebate } from "./debate";
+import { renderDebateResult, renderRoleCouncilResult, runDebate, runRoleCouncil, type CouncilRole } from "./debate";
 import type {
   AskUserAnswer,
   AskUserRequest,
   ChatMessage,
   CodeArtifact,
+  CodingSession,
   NodeRunResult,
   ServiceRunInfo,
   SetupServiceResult,
@@ -115,7 +136,60 @@ import type {
 } from "./types";
 import { BrainLLMError } from "./types";
 
+// ---------- 长驻代码会话（code_mode）的本地 runner ----------
+// 一个进程内持续读 JSON 行，同一上下文里 eval，变量/导入跨调用保留。
+export const CODE_MODE_NODE_SCRIPT = [
+  'import readline from "node:readline";',
+  'import vm from "node:vm";',
+  'import util from "node:util";',
+  'import { createRequire } from "node:module";',
+  'const require = createRequire(import.meta.url);',
+  'const ctx = vm.createContext({ Buffer, URL, URLSearchParams, setTimeout, clearTimeout, setInterval, clearInterval, fetch, require, process: { env: process.env, cwd: () => process.cwd() } });',
+  'let logs = [];',
+  'ctx.console = { log: (...a) => logs.push(a.map((x) => typeof x === "string" ? x : util.inspect(x, { depth: 4, colors: false })).join(" ")), error: (...a) => logs.push(a.map((x) => typeof x === "string" ? x : util.inspect(x, { depth: 4, colors: false })).join(" ")) };',
+  'const rl = readline.createInterface({ input: process.stdin, terminal: false });',
+  'rl.on("line", (line) => {',
+  '  let req; try { req = JSON.parse(line); } catch { return; }',
+  '  logs = [];',
+  '  try {',
+  '    const result = vm.runInContext(String(req.code ?? ""), ctx, { timeout: 10000 });',
+  '    let out = logs.join("\\n");',
+  '    if (result !== undefined) out += (out ? "\\n" : "") + (typeof result === "string" ? result : util.inspect(result, { depth: 4, colors: false }));',
+  '    process.stdout.write(JSON.stringify({ ok: true, output: out }) + "\\n");',
+  '  } catch (e) {',
+  '    process.stdout.write(JSON.stringify({ ok: false, output: (e && e.stack) || String(e) }) + "\\n");',
+  '  }',
+  '});',
+].join("\n");
+
+const CODE_MODE_PY_SCRIPT = [
+  'import sys, json, io, contextlib, traceback',
+  'scope = {"__name__": "__main__"}',
+  'for line in sys.stdin:',
+  '    try:',
+  '        req = json.loads(line)',
+  '    except Exception:',
+  '        continue',
+  '    buf = io.StringIO()',
+  '    try:',
+  '        with contextlib.redirect_stdout(buf):',
+  '            exec(compile(str(req.get("code", "")), "<code_mode>", "exec"), scope)',
+  '        out = buf.getvalue()',
+  '        sys.stdout.write(json.dumps({"ok": True, "output": out}, ensure_ascii=False) + "\\n")',
+  '    except Exception:',
+  '        out = buf.getvalue() + "\\n" + traceback.format_exc()',
+  '        sys.stdout.write(json.dumps({"ok": False, "output": out}, ensure_ascii=False) + "\\n")',
+  '    sys.stdout.flush()',
+].join("\n");
+
 // ---------- 熔断签名 ----------
+
+/** 8.6 fs/watch 用的内容摘要：djb2 足够判变化，不追求抗碰撞（不参与安全判断） */
+function stableDigest(content: string): string {
+  let h = 5381;
+  for (let i = 0; i < content.length; i += 1) h = ((h << 5) + h + content.charCodeAt(i)) >>> 0;
+  return content.length + ":" + h.toString(36);
+}
 
 function failureSignature(error: string): string {
   return error
@@ -182,8 +256,24 @@ export class ChatAgent {
   private activeSkillVerify: { skill: string; command: string; match?: string } | null = null;
   /** goal 模式（学 kimi-code builtin/goal）：老板定的目标 + 验收标准，轮末自动核对直到达成 */
   private currentGoal: { goal: string; criteria: string; setAt: number } | null = null;
+  /** 编程会话：仓库路径、已改文件、验收命令、最近验证结果，跨轮/跨刷新保留 */
+  private codingSession: CodingSession | null = null;
+  /** 长驻代码会话（code_mode）：同一 REPL 内保留变量与状态；进程不在快照里，重建后自动重开 */
+  private codeModeSession: { id: string; language: "javascript" | "python"; cwd?: string } | null = null;
+  /** 本轮是否已注入编程会话上下文（每轮一次，防重复刷屏） */
+  private sessionContextInjected = false;
+  /** 自动验收执行次数（每轮上限 2，避免反复跑同一失败命令） */
+  private sessionVerifyRuns = 0;
   /** 当轮工具执行摘要（goal 验收官的判定素材；轮首清空） */
   private turnNotes: string[] = [];
+  /** 普通工作任务合同：本轮收尾前交给正式 Result Evaluator 验收并自动返工 */
+  private workContract: WorkGoalContract | null = null;
+  /** 工作任务返工轮次（每轮对话最多 2 次，防验收死循环） */
+  private workContractReworkAttempts = 0;
+  /** 本轮 Result Evaluator 的最终结果（随 outcome 回传宿主） */
+  private lastWorkEvaluation: WorkTaskEvaluationOutcome | null = null;
+  /** 本轮工具调用/输出的完整证据（供普通工作任务验收，比 turnNotes 更长） */
+  private turnToolEvidence: string[] = [];
   /** 自动静态检查闸门：本轮 tsc 执行次数（上限 3，防反复写改拖慢对话） */
   private lintRunsThisTurn = 0;
   private readonly steerQueue: string[] = [];
@@ -200,6 +290,8 @@ export class ChatAgent {
   private turnHadArtifact = false;
   /** 本轮 closing 提醒已注入过（防重复唺叨） */
   private closingNudged = false;
+  /** 本轮已尝试过收尾回合（预算硬顶时也不重复花额度） */
+  private closingAttempted = false;
   /** 本轮是否新写了代码产物（验收回路只对当轮新产物做意图核对） */
   private turnWroteCode = false;
   /** 本轮验收核对已做过（防重复打扰） */
@@ -210,16 +302,24 @@ export class ChatAgent {
   private readonly turnChangedFiles = new Set<string>();
   /** 本轮最后一次自动验证结果：通过/失败/未验证（收尾闸门依据） */
   private lastVerifyResult: "pass" | "fail" | null = null;
-  /** 收尾强制验证闸本轮已用过（最多强制续跑 1 次，防死循环） */
+  /** 收尾强制验证闸本轮已用过（最多强制续跑 3 次，失败一次不够就修到有证据） */
   private verifyGateUsed = false;
+  /** 验证闸实际触发次数（允许失败后自动回修，不再一次就放行） */
+  private verifyGateAttempts = 0;
   /** VISION-GATE：本轮预览过 UI 产物（收尾前必须自己截图看过效果） */
   private turnPreviewedUi = false;
   /** VISION-GATE：本轮做过截图自检（inspect_screen / desktop_screenshot） */
   private visionCheckedThisTurn = false;
   /** PROGRESS-GATE：本轮发起过的工具调用次数（一次都没有 = 光说不做） */
   private turnToolCalls = 0;
-  /** PROGRESS-GATE：空手收尾闸本轮已用过（最多强制续跑 1 次，防死循环） */
+  /** PROGRESS-GATE：空手收尾闸本轮已用过（最多强制续跑 2 次，给模型第二次真正动手的机会） */
   private progressGateUsed = false;
+  /** PROGRESS-GATE：空手闸触发次数（第一次失败后再给一次，不同样的话反复收口） */
+  private progressGateAttempts = 0;
+  /** PLAN-GATE：清单还有未完成步骤、但已经动过手就收尾时的强制续跑次数（最多 2 次） */
+  private planGateAttempts = 0;
+  /** PROGRESS-GATE：强制续跑尚未看到实际工具动作（用于抑制重复回答） */
+  private progressGatePending = false;
   /** TRUNC-GATE：输出被长度上限掐断后的续跑次数（每轮最多 2 次，防大文件反复撞墙） */
   private truncationRetries = 0;
   /** PROGRESS-GATE：最近一次 todo_write 的清单（收尾时还有未完成步骤 = 任务没做完） */
@@ -233,8 +333,18 @@ export class ChatAgent {
   private lastStepNoticeSent = false;
   /** 子 Agent 计数（用于子线程 conversationId 后缀，便于日志区分） */
   private subagentSeq = 0;
+  /** P1-8 生命周期：在跑的子 Agent，父线程 stop()/超时会级联取消 */
+  private activeChildren = new Set<ChatAgent>();
+  /** 当前工具步号（P1-10 可观测性关联属性） */
+  private currentStep = 0;
+  /** P1-2：当前混合工具批次的 trace id（planned/started/completed 事件与 journal 共用） */
+  private currentToolBatchId: string | null = null;
+  private toolCallSeq = 0;
+  private toolBatchSeq = 0;
   /** 协作板（第 7.10 项）：本轮谁领了什么、回了什么；只活在当前对话实例内 */
   private orgBoard = new AgentBoard();
+  /** 8.6 fs/watch：内核替宿主记住每路径的内容摘要，下一轮直接比 */
+  private readonly fsWatchDigests = new Map<string, string>();
 
   constructor(
     opts: ChatAgentOptions,
@@ -247,6 +357,13 @@ export class ChatAgent {
     }
     if (restoreLastCode) {
       this.lastCode = restoreLastCode;
+    }
+    // 协作板持久化：进程重启后先恢复上次的协作图（随后 resumeFrom 的线程快照可覆盖）
+    try {
+      const savedBoard = opts.ports.collabStore?.load?.();
+      if (savedBoard) this.orgBoard.restore(savedBoard);
+    } catch {
+      // 存档损坏/不可读时退回空协作板，不影响本轮启动
     }
     // 事件账落盘（学 Codex rollout append-only）：绑定对话分区 + 后台恢复历史账（seq 接续）
     if (opts.conversationId) {
@@ -271,6 +388,143 @@ export class ChatAgent {
     this.opts.model = model;
   }
 
+  // ---------- 生态能力面（8.6：第二宿主只隔着协议看线程资产） ----------
+
+  /** 技能目录：宿主在 thread/start 报上来的能力清单，按同一份解析器还原成结构化条目 */
+  listSkills(): SkillEntry[] {
+    return parseSkillCatalog(this.opts.capabilityCatalog ?? "");
+  }
+
+  /** 工作区 hooks.toml 规则：只列不跑；坏文件按空处理，与对话里的钩子加载同一份缓存 */
+  async listHooks(): Promise<Array<{ when: string; tool?: string; match?: string; message?: string; command?: string }>> {
+    await this.loadWorkspaceHooks();
+    return (this.hooksCache ?? []).map((h) => ({
+      when: h.when ?? "pre",
+      ...(h.tool ? { tool: h.tool } : {}),
+      ...(h.match ? { match: h.match } : {}),
+      ...(h.message ? { message: h.message } : {}),
+      ...(h.command ? { command: h.command } : {}),
+    }));
+  }
+
+  /** 插件包目录：plugins/<name>/plugin.json，skillCount 按 skills 子目录数；没有 fs 口就返回空 */
+  async listPlugins(): Promise<Array<{ name: string; version?: string; description?: string; skillCount: number }>> {
+    const fs = this.opts.ports.fs;
+    if (!fs) return [];
+    let dirs: Array<{ path: string; isDir: boolean }> = [];
+    try {
+      dirs = await fs.listDir("plugins");
+    } catch {
+      return [];
+    }
+    const out: Array<{ name: string; version?: string; description?: string; skillCount: number }> = [];
+    for (const dir of dirs.filter((d) => d.isDir).slice(0, 50)) {
+      const name = String(dir.path ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
+      if (!name || name.startsWith(".") || /[\\/]/.test(name)) continue;
+      let meta: { version?: unknown; description?: unknown } = {};
+      try {
+        const res = await fs.readFile("plugins/" + name + "/plugin.json");
+        meta = JSON.parse(res.content) as { version?: unknown; description?: unknown };
+      } catch {
+        /* 没有 plugin.json 的目录不算插件 */
+        continue;
+      }
+      let skillCount = 0;
+      try {
+        skillCount = (await fs.listDir("plugins/" + name + "/skills")).filter((e) => e.isDir !== false).length;
+      } catch {
+        skillCount = 0;
+      }
+      out.push({
+        name,
+        ...(typeof meta.version === "string" ? { version: meta.version } : {}),
+        ...(typeof meta.description === "string" ? { description: meta.description } : {}),
+        skillCount,
+      });
+    }
+    return out;
+  }
+
+  /** 文件变化轮询：按内容摘要比，不靠 mtime；added/changed/removed 三态，摘要随结果回传 */
+  async watchPaths(
+    paths: string[],
+    since?: Record<string, string>,
+  ): Promise<{ changes: Array<{ path: string; status: "added" | "changed" | "removed"; digest?: string }>; digests: Record<string, string> }> {
+    const fs = this.opts.ports.fs;
+    const unique = [...new Set(paths.map((p) => String(p ?? "").trim()).filter(Boolean))].slice(0, 50);
+    const changes: Array<{ path: string; status: "added" | "changed" | "removed"; digest?: string }> = [];
+    if (!fs) return { changes, digests: {} };
+    for (const path of unique) {
+      const previous = since?.[path] ?? this.fsWatchDigests.get(path);
+      let digest: string | null = null;
+      try {
+        const res = await fs.readFile(path);
+        digest = stableDigest(res.content ?? "");
+      } catch {
+        digest = null;
+      }
+      if (digest === null) {
+        if (previous) changes.push({ path, status: "removed" });
+        this.fsWatchDigests.delete(path);
+        continue;
+      }
+      this.fsWatchDigests.set(path, digest);
+      if (!previous) changes.push({ path, status: "added", digest });
+      else if (previous !== digest) changes.push({ path, status: "changed", digest });
+    }
+    return { changes, digests: Object.fromEntries(this.fsWatchDigests) };
+  }
+
+  /** 线程条目：只给老板与助手的话，系统提示词/内部提示不外泄 */
+  listThreadItems(limit = 50): Array<{ index: number; role: "user" | "assistant"; content: string }> {
+    const visible = this.messages
+      .filter((m): m is ChatMessage & { role: "user" | "assistant" } => m.role === "user" || m.role === "assistant")
+      .map((m, index) => ({ index, role: m.role, content: m.content }));
+    const bounded = Math.min(200, Math.max(1, Math.trunc(limit)));
+    return visible.slice(-bounded);
+  }
+
+  getGoal(): { goal: string; criteria: string; setAt: number } | null {
+    return this.currentGoal ? { ...this.currentGoal } : null;
+  }
+
+  setGoal(goal: string, criteria = ""): { goal: string; criteria: string; setAt: number } {
+    const cleanGoal = goal.trim().slice(0, 240);
+    const cleanCriteria = criteria.trim().slice(0, 2000);
+    this.currentGoal = { goal: cleanGoal, criteria: cleanCriteria, setAt: Date.now() };
+    this.journal.append("goal", `goal 设定：${cleanGoal}`);
+    this.opts.ports.postUI("status", `目标已设定：${cleanGoal}`, { tool: "goal", ok: true });
+    return { ...this.currentGoal };
+  }
+
+  clearGoal(): void {
+    this.currentGoal = null;
+    this.journal.append("goal", "goal 已清除");
+    this.opts.ports.postUI("status", "目标已清除", { tool: "goal", ok: true });
+  }
+
+  // ---------- 多 Agent 图 / 身份 / 消息板（8.5） ----------
+
+  /** 协作板写操作后落盘（宿主没给持久化口就只留在内存/线程快照） */
+  private persistBoard(): void {
+    try {
+      this.opts.ports.collabStore?.save?.(this.orgBoard.getGraph());
+    } catch {
+      // 落盘失败不回滚内存协作板，下一轮仍可使用
+    }
+  }
+
+  /** 当前线程的协作图：根身份、子 Agent 身份、节点、委派边；随线程快照落盘 */
+  getAgentGraph(): AgentGraphSnapshot {
+    return this.orgBoard.getGraph();
+  }
+
+  /** 消息板最近 N 条：谁领了什么、回了什么摘要（不含子 Agent 全文） */
+  getAgentMessages(limit = 20): AgentGraphSnapshot["messages"] {
+    const bounded = Math.min(60, Math.max(1, Math.trunc(limit)));
+    return this.orgBoard.getGraph().messages.slice(-bounded);
+  }
+
   /**
    * 换宿主时换掉端口面：工具注册与提示词能力都从 ports 推，端口换了下一轮就是新能力面。
    * 只在没有回合在跑时换 —— 跑到一半换会把正在等的口抽走。
@@ -283,6 +537,14 @@ export class ChatAgent {
   stop(): void {
     this.aborted = true;
     this.turnAbort?.abort();
+    // P1-8 取消级联：父线程停止时把仍在跑的子 Agent 一起停掉，不留孤儿进程/请求
+    for (const child of this.activeChildren) {
+      try {
+        child.stop();
+      } catch {
+        /* 单个子 Agent 停止失败不影响其他子 Agent */
+      }
+    }
     if (this.askResolver) {
       this.askResolver({ skipped: true });
       this.askResolver = null;
@@ -316,15 +578,29 @@ export class ChatAgent {
     dirtyCodeFiles: string[];
     /** 本会话读过的文件（断点续跑：读后写纪律延续） */
     readPaths: string[];
+    /** 编程会话（跨轮/跨刷新：仓库、已改文件、验收命令、最近验证） */
+    codingSession: CodingSession | null;
+    /** 多 Agent 图/身份/消息板（跨刷新保留分工与回填） */
+    agentGraph: AgentGraphSnapshot;
   } {
     return {
-      // 图片仅当前会话供模型可见；不随存档/线上体传输，防 localStorage 与请求体爆掉
-      messages: this.messages.map((m) => (m.images ? { ...m, images: undefined } : m)),
+      // 图片/音频仅当前会话供模型可见；不随存档/线上体传输，防 localStorage 与请求体爆掉
+      messages: this.messages.map((m) =>
+        m.images || m.audio ? { ...m, images: undefined, audio: undefined } : m,
+      ),
       usedTokens: this.usedTokens,
       lastCode: this.lastCode,
       goal: this.currentGoal,
       dirtyCodeFiles: [...this.dirtyCodeFiles],
       readPaths: [...this.readPaths],
+      codingSession: this.codingSession
+        ? {
+            ...this.codingSession,
+            files: [...this.codingSession.files],
+            ...(this.codingSession.lastVerify ? { lastVerify: { ...this.codingSession.lastVerify } } : {}),
+          }
+        : null,
+      agentGraph: this.orgBoard.getGraph(),
     };
   }
 
@@ -354,14 +630,24 @@ export class ChatAgent {
     goal?: { goal: string; criteria: string; setAt: number } | null;
     dirtyCodeFiles?: string[];
     readPaths?: string[];
+    codingSession?: CodingSession | null;
+    agentGraph?: AgentGraphSnapshot | null;
   }): void {
     if (snap.goal) this.currentGoal = snap.goal;
+    if (snap.agentGraph) this.orgBoard.restore(snap.agentGraph);
+    if (snap.codingSession) {
+      this.codingSession = {
+        ...snap.codingSession,
+        files: [...snap.codingSession.files],
+        ...(snap.codingSession.lastVerify ? { lastVerify: { ...snap.codingSession.lastVerify } } : {}),
+      };
+    }
     for (const p of snap.dirtyCodeFiles ?? []) this.dirtyCodeFiles.add(p);
     for (const p of snap.readPaths ?? []) this.readPaths.add(p);
-    if (this.currentGoal || this.dirtyCodeFiles.size > 0) {
+    if (this.currentGoal || this.dirtyCodeFiles.size > 0 || this.codingSession) {
       this.journal.append(
         "budget",
-        `resume_from_checkpoint：断点已恢复（goal=${this.currentGoal ? "在跟" : "无"}，待验证文件=${this.dirtyCodeFiles.size}）`,
+        `resume_from_checkpoint：断点已恢复（goal=${this.currentGoal ? "在跟" : "无"}，待验证文件=${this.dirtyCodeFiles.size}，编程会话=${this.codingSession ? this.codingSession.repoPath || "工作区根" : "无"}）`,
       );
     }
   }
@@ -371,12 +657,314 @@ export class ChatAgent {
     return this.currentTraceId;
   }
 
+  // ---------- 编程会话（Coding Session） ----------
+
+  /** 从用户这句话里判断：是否开启/延续编程会话；只存相对工作区的路径 */
+  private async prepareCodingSession(text: string): Promise<void> {
+    const build = looksLikeBuildRequest(text);
+    const continueCoding = /继续|接着|往下|接着做|修一下|改一下/.test(text);
+    if (!build && !continueCoding && !this.codingSession) return;
+    const goal = text.replace(/\s+/g, " ").trim().slice(0, 240);
+    const switchProject = /新项目|新任务|换个项目|另一个项目|另一个仓库/.test(text);
+    if (!this.codingSession || switchProject) {
+      this.codingSession = {
+        repoPath: "",
+        goal,
+        startedAt: Date.now(),
+        updatedAt: Date.now(),
+        files: [],
+        turns: 0,
+      };
+    } else if (build) {
+      this.codingSession.goal = goal;
+    }
+    this.codingSession.updatedAt = Date.now();
+    this.codingSession.turns += 1;
+    // 验收命令只在第一次推断；之后以模型显式执行/声明的命令为准
+    if (!this.codingSession.verifyCommand) {
+      this.codingSession.verifyCommand = await this.detectCodingVerifyCommand(this.codingSession.repoPath);
+    }
+    if (build && !continueCoding) {
+      this.opts.ports.postUI(
+        "status",
+        `编程会话：${this.codingSession.repoPath || "工作区根"}${this.codingSession.verifyCommand ? " · 验收 " + this.codingSession.verifyCommand : " · 验收命令待定"}`,
+        { tool: "coding_session", ok: true, target: this.codingSession.repoPath || "." },
+      );
+    }
+    this.journal.append(
+      "budget",
+      `编程会话：repo=${this.codingSession.repoPath || "."}，files=${this.codingSession.files.length}，verify=${this.codingSession.verifyCommand ?? "无"}`,
+    );
+  }
+
+  /** 读 package.json / go.mod / Cargo.toml / tsconfig.json 推断一个最可能通过的验收命令；没有就留空，不强行编造 */
+  private async detectCodingVerifyCommand(repoPath: string): Promise<string | undefined> {
+    const { ports } = this.opts;
+    if (!ports.fs) return undefined;
+    const prefix = repoPath ? repoPath.replace(/\/+$/, "") + "/" : "";
+    try {
+      const pkg = await ports.fs.readFile(prefix + "package.json");
+      const data = JSON.parse(pkg.content ?? "{}") as { scripts?: Record<string, string> };
+      const scripts = data.scripts ?? {};
+      if (scripts.test) return "npm test";
+      if (scripts.typecheck) return "npm run typecheck";
+      if (scripts.build) return "npm run build";
+    } catch {
+      /* 没有 package.json 或不是 JSON：继续看其他语言工程 */
+    }
+    for (const [manifest, command] of [
+      ["go.mod", "go test ./..."],
+      ["Cargo.toml", "cargo test"],
+    ] as const) {
+      try {
+        await ports.fs.readFile(prefix + manifest, { limit: 1 });
+        return command;
+      } catch {
+        // 下一个
+      }
+    }
+    try {
+      await ports.fs.readFile(prefix + "tsconfig.json", { limit: 1 });
+      return "npx --no-install tsc --noEmit";
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** 并行可写子 Agent 的范围检查：路径必须落在分配的文件/目录前缀内 */
+  private pathWithinWriteScope(path: string, scopes: string[]): boolean {
+    const normalized = path.replace(/\\/g, "/").replace(/^\.\//, "");
+    return scopes.some((scope) => {
+      const s = scope.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+      return normalized === s || normalized.startsWith(s + "/");
+    });
+  }
+
+  /** 各子 Agent 的写入范围必须互不重叠；有重叠就退回串行，避免并行落盘互相踩 */
+  private writeScopesDisjoint(scopes: string[][]): boolean {
+    const all = scopes.flat().map((s) => s.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, ""));
+    for (let i = 0; i < all.length; i += 1) {
+      for (let j = i + 1; j < all.length; j += 1) {
+        const a = all[i];
+        const b = all[j];
+        if (!a || !b) return false;
+        if (a === b || a.startsWith(b + "/") || b.startsWith(a + "/")) return false;
+      }
+    }
+    return true;
+  }
+
+  /** 记录本会话动过的文件（相对仓库路径，最多 50 个，新的在前） */
+  private noteCodingFile(path: string): void {
+    if (!this.codingSession) return;
+    const repo = this.codingSession.repoPath.replace(/\\/g, "/").replace(/\/+$/, "");
+    const normalized = path.replace(/\\/g, "/");
+    const rel = repo && normalized.startsWith(repo + "/") ? normalized.slice(repo.length + 1) : normalized;
+    if (!rel || rel.startsWith("../")) return;
+    this.codingSession.files = [rel, ...this.codingSession.files.filter((p) => p !== rel)].slice(0, 50);
+    this.codingSession.updatedAt = Date.now();
+  }
+
+  /** 记录模型自己跑的命令：cwd 更新仓库根，测试/构建类命令更新验收证据 */
+  private noteCodingCommand(command: string, exitCode: number, output: string, cwd?: string): void {
+    if (!this.codingSession) return;
+    if (cwd) {
+      this.codingSession.repoPath = cwd.replace(/\\/g, "/").replace(/^\.\/*/, "");
+      this.codingSession.updatedAt = Date.now();
+    }
+    const verifyLike =
+      /(^|\s)(npm|pnpm|yarn|bun)\s+(run\s+)?(test|build|typecheck|lint)|(^|\s)(npx\s+)?tsc\b|pytest|cargo\s+test|go\s+test|mvn\s+test|gradle\s+test/i.test(
+        command,
+      );
+    if (!verifyLike) return;
+    const summary = output.replace(/\s+/g, " ").trim().slice(0, 300) || `exit ${exitCode}`;
+    if (this.looksUnavailableCommand(output)) {
+      this.codingSession.verifyCommand = undefined;
+      return;
+    }
+    this.codingSession.verifyCommand = command;
+    this.codingSession.lastVerify = { command, exitCode, summary, at: Date.now() };
+    this.codingSession.updatedAt = Date.now();
+    if (exitCode === 0) this.lastVerifyResult = "pass";
+    else if (this.dirtyCodeFiles.size > 0) this.lastVerifyResult = "fail";
+  }
+
+  /** 轮首把编程会话上下文注入（先清旧，防跨轮堆积） */
+  private injectCodingSessionContext(): void {
+    this.messages = this.messages.filter((m) => !(m.role === "system" && m.content.startsWith("[编程会话]")));
+    if (!this.codingSession || this.sessionContextInjected) return;
+    this.sessionContextInjected = true;
+    const s = this.codingSession;
+    const files = s.files.slice(0, 8);
+    const last = s.lastVerify
+      ? `${s.lastVerify.command} → exit ${s.lastVerify.exitCode}（${s.lastVerify.summary.slice(0, 120)}）`
+      : "还没有验证记录";
+    this.messages.push({
+      role: "system",
+      content:
+        "[编程会话] 仓库：" +
+        (s.repoPath || ".") +
+        "\n目标：" +
+        s.goal +
+        "\n本会话动过：" +
+        (files.length ? files.join("、") : "暂无") +
+        "\n验收命令：" +
+        (s.verifyCommand ?? "未推断到，按项目现有脚本显式选一个") +
+        "\n最近验证：" +
+        last +
+        "\n继续任务时：先读上面的文件与仓库结构，不要重新猜路径；改动后必须跑验收命令并拿到真实输出；验证失败先修再收尾。",
+    });
+  }
+
+  /** 验收命令本身不可用（npm 不在 PATH 等）：不能当成“代码失败”逼模型反复修 */
+  private looksUnavailableCommand(output: string): boolean {
+    return /could not determine executable|npm: not found|'npm' is not recognized|command not found|不是内部或外部命令/i.test(
+      output,
+    );
+  }
+
+  /**
+   * 从文件路径向上找最近一个“仓库标记”：package.json / go.mod / Cargo.toml / tsconfig.json。
+   * 只返回目录，不负责推断验收命令。
+   */
+  private async findCodingRepoDir(path: string): Promise<string | undefined> {
+    if (!this.opts.ports.fs) return undefined;
+    const markers = ["package.json", "go.mod", "Cargo.toml", "tsconfig.json"];
+    const normalized = path.replace(/\\/g, "/").replace(/^\.\//, "");
+    let dir = normalized.split("/").slice(0, -1).join("/");
+    while (true) {
+      for (const marker of markers) {
+        const manifest = dir ? `${dir}/${marker}` : marker;
+        try {
+          await this.opts.ports.fs.readFile(manifest, { limit: 1 });
+          return dir;
+        } catch {
+          // 换下一个标记
+        }
+      }
+      if (!dir) break;
+      const slash = dir.lastIndexOf("/");
+      dir = slash >= 0 ? dir.slice(0, slash) : "";
+    }
+    return undefined;
+  }
+
+  /**
+   * 从单个文件路径向上找最近一个仓库标记，尽早把仓库根定下来。
+   * 这样「写子目录文件 → 下一步 run_command 不传 cwd」不会跑错目录。
+   */
+  private async ensureCodingRepoForPath(path: string): Promise<void> {
+    const s = this.codingSession;
+    if (!s || s.repoPath || s.verifyCommand) return;
+    const dir = await this.findCodingRepoDir(path);
+    if (dir === undefined) return;
+    s.repoPath = dir;
+    s.updatedAt = Date.now();
+    s.verifyCommand = await this.detectCodingVerifyCommand(dir);
+  }
+
+  /**
+   * 从本会话动过的文件反推仓库根：找最近一个有仓库标记的父目录。
+   * 用户说「改后台/source 里的文件」但没显式传 cwd 时，验收不能误跑在工作区根。
+   */
+  private async inferCodingRepoFromFiles(): Promise<string | undefined> {
+    const s = this.codingSession;
+    if (!s || !this.opts.ports.fs) return s?.repoPath;
+    for (const file of s.files.slice(0, 10)) {
+      const dir = await this.findCodingRepoDir(file);
+      if (dir !== undefined) {
+        s.repoPath = dir;
+        s.updatedAt = Date.now();
+        return dir;
+      }
+    }
+    return s.repoPath;
+  }
+
+  /**
+   * 自动验收：本轮改过代码且会话有验收命令时，在收尾前自己跑一次，
+   * 失败把原始输出注入下一轮并返回 true（要求模型继续修）。
+   */
+  private async runCodingSessionVerification(): Promise<boolean> {
+    const { ports, config } = this.opts;
+    const s = this.codingSession;
+    if (!s || !ports.command) return false;
+    // 首轮可能还没 package.json（本轮才写出来），收尾前再推断一次
+    if (!s.verifyCommand) {
+      if (!s.repoPath) await this.inferCodingRepoFromFiles();
+      s.verifyCommand = await this.detectCodingVerifyCommand(s.repoPath);
+      if (!s.verifyCommand) return false;
+    }
+    if (this.lastVerifyResult === "pass") return false;
+    if (this.dirtyCodeFiles.size === 0) return false;
+    if (this.sessionVerifyRuns >= 2 || this.aborted) return false;
+    if (this.turnTokens >= config.tokenBudgetHard) return false;
+    this.sessionVerifyRuns += 1;
+    ports.postUI("status", `自动验收：${s.verifyCommand}`, {
+      tool: "coding_verify", target: s.verifyCommand, ok: true,
+    });
+    this.journal.append("tool_result", `编程会话自动验收：${s.verifyCommand}`, { tool: "coding_verify" });
+    let res;
+    try {
+      res = await ports.command.run(s.verifyCommand, {
+        ...(s.repoPath ? { cwd: s.repoPath } : {}),
+        timeoutMs: 180_000,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.journal.append("tool_result", `自动验收启动失败：${message}`, { tool: "coding_verify" });
+      return false;
+    }
+    const output = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join("\n");
+    const summary = output.replace(/\s+/g, " ").trim().slice(0, 500) || `exit ${res.exitCode}`;
+    if (this.looksUnavailableCommand(output)) {
+      const cmd = s.verifyCommand;
+      s.verifyCommand = undefined;
+      this.journal.append("tool_result", `自动验收命令不可用，已清除：${cmd} ${summary}`, { tool: "coding_verify" });
+      ports.postUI("status", "验收命令在当前环境不可用，跳过自动验收；需要时请显式指定可用命令。", {
+        tool: "coding_verify", ok: false, output: summary.slice(0, 300),
+      });
+      return false;
+    }
+    const testReport = parseTestSignals({ stdoutTail: res.stdout.slice(-4000), stderrTail: res.stderr.slice(-4000) });
+    s.lastVerify = { command: s.verifyCommand, exitCode: res.exitCode, summary, at: Date.now() };
+    s.updatedAt = Date.now();
+    this.lastVerifyResult = res.exitCode === 0 ? "pass" : "fail";
+    ports.postUI(
+      "status",
+      res.exitCode === 0
+        ? `自动验收通过：${s.verifyCommand}`
+        : `自动验收失败（exit ${res.exitCode}）：${s.verifyCommand}`,
+      {
+        tool: "coding_verify", target: s.verifyCommand, ok: res.exitCode === 0,
+        output: summary.slice(0, 400), ...(testReport ? { testReport } : {}),
+      },
+    );
+    if (res.exitCode === 0) return false;
+    // 自动验收失败也算一次验证回修，避免随后再叠加 3 次验证闸
+    this.verifyGateAttempts = Math.min(3, this.verifyGateAttempts + 1);
+    this.messages.push({
+      role: "system",
+      content:
+        "[系统提示·编程会话验收] 自动验收命令失败（exit " +
+        res.exitCode +
+        "）：" +
+        s.verifyCommand +
+        "。下面是真实输出，先按它修到通过，再收尾；不要只解释失败原因。\n" +
+        output.slice(0, 2500),
+    });
+    this.journal.append("turn_end", `编程会话自动验收失败（第 ${this.sessionVerifyRuns} 次），已回注输出要求回修`);
+    return true;
+  }
+
   // ---------- 一轮对话 ----------
 
   async reply(
     text: string,
     attachments: string[] = [],
     images?: Array<{ mimeType: string; dataUrl: string }>,
+    workContract?: WorkGoalContract | null,
+    audio?: Array<{ mimeType: string; dataUrl: string }>,
   ): Promise<ChatTurnOutcome> {
     const { config, ports } = this.opts;
     // trace（第 7.12 项）：只有显式配了落盘目录才生成 id，避免无端开销
@@ -408,13 +996,14 @@ export class ChatAgent {
       }
     }
 
-    // 能力说明按实际接入渲染（P2-3）：与工具注册同一份 ports 推导，压缩/恢复后缺失自动重注
-    if (!this.messages.some((m) => m.role === "system" && m.content.startsWith("[运行时能力]"))) {
-      this.messages.push({
-        role: "system",
-        content: buildRuntimeCapsSection(runtimeToolCaps(ports)),
-      });
-    }
+    // 能力说明每轮重注（与工具注册同一份 ports 推导）：宿主面孔随时会变——闸门开关、换宿主、
+    // MCP 清单、模型视觉、甚至一次代码升级改了口径。注册面跟着 ports 每轮重建，说明段若留在
+    // 历史里不刷新，小逻就会照着上一任的能力清单点菜：该用的只读口不敢用，不该承诺的整桌口还在承诺。
+    this.messages = this.messages.filter((m) => !(m.role === "system" && m.content.startsWith("[运行时能力]")));
+    this.messages.push({
+      role: "system",
+      content: buildRuntimeCapsSection(runtimeToolCaps(ports)),
+    });
 
     // 技能隐式识别（第 7.6 项）：每轮按老板原话重算，只提示不硬激活；旧提示轮首清掉，别积累
     this.messages = this.messages.filter((m) => !(m.role === "system" && m.content.startsWith("[技能提示]")));
@@ -431,6 +1020,10 @@ export class ChatAgent {
     this.hooksCache = null; // 钩子缓存轮首失效：老板随时可能改 hooks.toml，每轮重读
     this.hooksRaw = null;
     this.turnNotes = []; // goal 验收素材轮首清空
+    this.workContract = workContract ?? null;
+    this.workContractReworkAttempts = 0;
+    this.lastWorkEvaluation = null;
+    this.turnToolEvidence = [];
     // goal 模式注入：当前目标与验收标准随轮刷新（先清旧 [当前目标] 再按现状重推）
     this.messages = this.messages.filter((m) => !(m.role === "system" && m.content.startsWith("[当前目标]")));
     if (this.currentGoal) {
@@ -445,9 +1038,16 @@ export class ChatAgent {
     const attachNote = attachments.length
       ? `\n（老板提供了 ${attachments.length} 个素材：${attachments.join("，")}）`
       : "";
+    // 编程会话：先根据这句话判断是开新会话还是续接；上下文在用户消息之后注入，避免抢在提问前
+    await this.prepareCodingSession(text);
     // 历史自愈：上轮中断留下的悬空工具调用（有调用无结果）会被上游拒收（No tool output found），新一轮前剥掉
     this.messages = pruneDanglingToolCalls(this.messages);
-    this.messages.push({ role: "user", content: text + attachNote, ...(images?.length ? { images } : {}) });
+    this.messages.push({
+      role: "user",
+      content: text + attachNote,
+      ...(images?.length ? { images } : {}),
+      ...(audio?.length ? { audio } : {}),
+    });
 
     this.turnId += 1;
     this.aborted = false;
@@ -456,16 +1056,24 @@ export class ChatAgent {
     this.wallClockWarned = false;
     this.turnHadArtifact = false;
     this.closingNudged = false;
+    this.closingAttempted = false;
     this.turnWroteCode = false;
     this.intentChecked = false;
     this.dirtyCodeFiles.clear();
     this.turnChangedFiles.clear();
     this.lastVerifyResult = null;
     this.verifyGateUsed = false;
+    this.verifyGateAttempts = 0;
+    this.sessionVerifyRuns = 0;
+    this.sessionContextInjected = false;
+    this.injectCodingSessionContext();
     this.turnPreviewedUi = false;
     this.visionCheckedThisTurn = false;
     this.turnToolCalls = 0;
     this.progressGateUsed = false;
+    this.progressGateAttempts = 0;
+    this.planGateAttempts = 0;
+    this.progressGatePending = false;
     this.truncationRetries = 0;
     this.modelHookFiredThisTurn = false;
     if (this.planTodosTurnId !== this.turnId && this.planTodosTurnId !== this.turnId - 1) this.planTodos = [];
@@ -498,6 +1106,7 @@ export class ChatAgent {
     /** 动态硬顶：每次压缩成功加发 50% 预算；安全阀保证压缩次数有限 */
     let hardCap = config.tokenBudgetHard;
     for (let step = 0; step < config.maxStepsPerTurn; step++) {
+      this.currentStep = step;
       if (this.aborted) {
         this.journal.append("turn_end", `第 ${step} 步被老板中止`);
         await this.runEventHooks("interrupt", { reason: "用户中止", text: "step-" + step });
@@ -507,7 +1116,7 @@ export class ChatAgent {
       // 整轮墙钟闸门：挂死工具/挂死请求不能无限拖住整轮
       const elapsedMs = Date.now() - this.turnStartedAt;
       if (elapsedMs >= config.turnWallClockHardMs) {
-        ports.postUI("status", "本轮运行时间已到上限，先收尾——继续发消息即可接着推进。");
+        ports.postUI("status", "本轮运行时间已到上限，先收尾留下断点；系统会自动接着推进。");
         this.journal.append("budget", `wall_clock_stop：整轮 ${Math.round(elapsedMs / 60000)} 分钟超硬闸，强制收尾`);
         return { usedTokens: this.usedTokens, steps: step, stopped: true };
       }
@@ -548,8 +1157,14 @@ export class ChatAgent {
 
       // LLM 回合（含重试与中断保留；流式时先挂 UI 占位消息，成败都收口）
       let resp: Awaited<ReturnType<ChatAgentPorts["callLLM"]>>;
+      let llmWaitTimer: ReturnType<typeof setTimeout> | null = null;
       try {
         ports.streamUI?.begin();
+        // 心跳：模型 15 秒还没吐字，就给老板一条可见状态，避免界面像卡死
+        llmWaitTimer = setTimeout(() => {
+          ports.postUI("status", "模型仍在生成，已等待 15 秒…", { tool: "llm_wait", ok: true });
+          this.journal.append("llm_wait", "模型请求 15 秒未返回，已发心跳");
+        }, 15_000);
         resp = await this.callWithRetry(tools);
       } catch (err) {
         if (this.aborted) {
@@ -560,6 +1175,7 @@ export class ChatAgent {
         this.journal.append("llm_error", `LLM 中断：${err instanceof Error ? err.message : String(err)}`);
         return this.handleLlmInterruption(err, step);
       } finally {
+        if (llmWaitTimer) clearTimeout(llmWaitTimer);
         ports.streamUI?.end();
       }
       this.usedTokens += resp.usage.promptTokens + resp.usage.completionTokens;
@@ -587,18 +1203,27 @@ export class ChatAgent {
         this.journal.append("budget", `硬顶到达（轮内 ${this.turnTokens} tokens），压缩续跑，下一上限 ${hardCap}`);
       }
       if (this.turnTokens >= hardCap) {
-          ports.postUI("status", "本轮压缩额度已用尽，先聊到这里——继续发消息即可接着来。");
+          ports.postUI("status", "本轮预算到上限，先保留断点；系统马上自动续跑…", { tool: "turn_budget_close", ok: true });
           this.journal.append("budget", `安全阀截断（轮内 ${this.turnTokens} tokens，压缩 ${this.compactCountThisTurn} 次）`);
           this.collab.record("escalation", "system", "本轮预算耗尽且压缩额度用尽，强制收尾");
-          return { usedTokens: this.usedTokens, steps: step + 1, budgetExhausted: true };
+          // 预算硬顶也必须给一次“只写收尾”的最终答复（Codex/Claude 式 turn result）：
+          // 宁可多花一次收尾额度，也不能让对话停在心跳或“自动继续”上。
+          const closing = await this.softClose(tools, step + 1, true);
+          return {
+            usedTokens: this.usedTokens,
+            steps: step + 1,
+            budgetExhausted: true,
+            progressed: true,
+            closedBy: closing ? "soft" : undefined,
+          };
       }
-      // 软顶：提示一次，引导小逻收敛本轮
+      // 软顶：提示一次，引导小逻收敛本轮；续跑由宿主自动发起，不要求老板再输入“继续”
       if (!this.budgetWarned && this.turnTokens >= config.tokenBudgetSoft) {
         this.budgetWarned = true;
         this.journal.append("budget", `软顶提醒（轮内 ${this.turnTokens} tokens）`);
         this.messages.push({
           role: "system",
-          content: "[系统提示] 本轮预算将尽：给出当前结论/产物收尾，剩余工作引导老板下一条消息继续。",
+          content: "[系统提示] 本轮预算将尽：只收尾当前主线并留下断点；不要要求老板再发“继续”，未完成步骤保留在清单里，系统会自动续跑。",
         });
       }
 
@@ -611,15 +1236,30 @@ export class ChatAgent {
 
       // 无工具调用 = 正文回复，收尾前过一遍 closing posture（防空洞/空手/无引用）
       if (toolCalls.length === 0) {
+        // 强制续跑后仍然零工具：再给一次真正动手的机会；两次都没动作才收口，避免重复回答
+        if (this.progressGatePending) {
+          this.progressGatePending = false;
+          if (this.progressGateAttempts < 2 && this.enforceProgressGate(step, text, resp.content)) continue;
+          ports.postUI("status", "连续两次续跑仍未产生实际动作，本轮已收口，避免重复回答。");
+          this.journal.append("turn_end", "连续两次强制续跑仍未调用工具，丢弃重复回答并结束本轮");
+          return { usedTokens: this.usedTokens, steps: step + 1 };
+        }
         // 输出被长度上限掐断（TRUNC-GATE）：半句话不算交付，拆成小批量续跑
         if (this.enforceTruncationResume(resp.finishReason, step)) continue;
+        // 编程会话自动验收：本轮动过代码、会话有验收命令 → 先自己跑，失败回注让模型继续修
+        if (await this.runCodingSessionVerification()) continue;
         // 改完必跑强制闸门（学 Codex）：动过代码但无验证证据 → 阻断收尾，强制续跑一次
         if (this.enforceVerifyGate(step)) continue;
+        // 清单没做完但已经动过手 → 不能半途收口，强制续跑把未完成步骤推进（最多 2 次）
+        if (this.enforcePlanCompletionGate(step, text)) continue;
         // 空手收尾闸（PROGRESS-GATE）：一轮下来零工具调用、也没产物 → 拦一次逼它真动手
-        if (this.enforceProgressGate(step, text)) continue;
+        if (this.enforceProgressGate(step, text, resp.content)) continue;
         const finalContent = this.applyClosingCheck(resp.content);
         // 验收回路（阶段3）：当轮写过代码 → 静态冒烟 + 意图核对，发现问题注入下一轮提醒
         await this.verifyArtifactIntent(text);
+        // 普通工作任务正式验收闭环：与愿望单同款 Result Evaluator（确定性 + 独立语义验收），
+        // 未通过项带着原因回注下一轮返工，最多 2 轮；不再只靠提示词自检。
+        if (await this.enforceWorkContractGate(step, finalContent)) continue;
         // 流式已逐字显形：定稿原样落帐，不另贴一条重复气泡
         if (finalContent.trim()) ports.postUI("assistant", finalContent, { fromStream: true });
         // 账本铁律：给老板看的正文也要入账，事后查账能还原当时说了什么
@@ -664,7 +1304,11 @@ export class ChatAgent {
         await this.runEventHooks("session_end", { text: finalContent });
         // stop 钩子（第 7 批）：本轮彻底收尾（含交付）后的最后一个观测点，与 session_end 区分「一轮结束」和「整体停止」
         await this.runEventHooks("stop", { text: finalContent, reason: "turn_complete" });
-        return { usedTokens: this.usedTokens, steps: step + 1 };
+        return {
+          usedTokens: this.usedTokens,
+          steps: step + 1,
+          ...(this.lastWorkEvaluation ? { workEvaluation: this.lastWorkEvaluation } : {}),
+        };
       }
       // 有工具调用时，前置文字是过程旁白（同样入账：可见即留痕）
       if (resp.content.trim()) {
@@ -673,20 +1317,27 @@ export class ChatAgent {
       }
 
       // 发起即留痕（账本铁律：并行时结果未回流，先把调用按序记账）
+      this.progressGatePending = false;
       this.turnToolCalls += toolCalls.length;
+      const batchId = this.nextToolBatchId();
       for (const call of toolCalls) {
-        this.journal.append("tool_call", call.name, { tool: call.name, args: summarizeArgs(call.arguments) });
+        const toolCallId = this.ensureToolCallId(call);
+        const sideEffect = toolSideEffectOf(call.name);
+        this.journal.append("tool_call", call.name, { tool: call.name, args: summarizeArgs(call.arguments), toolCallId, batchId });
+        this.emitToolLifecycle({ toolCallId, tool: call.name, phase: "planned", sideEffect, batchId });
+        this.recordWorkTaskEvidence(
+          `调用 ${call.name}：${JSON.stringify(call.arguments ?? {}).slice(0, 1000)}`,
+        );
       }
-      // 有界并行（学 DSH 滚动池）：整批全是只读工具才并行（并发上限 3），混入写/执行类整批串行保序
-      const allReadonly = toolCalls.length > 1 && toolCalls.every((c) => READONLY_PARALLEL_TOOLS.has(c.name));
-      const pooled = allReadonly ? await this.execToolPool(toolCalls, READONLY_POOL_LIMIT) : null;
+      // P1-2：混合批次调度。连续只读段并行（上限 3），写/执行类作为串行栅栏严格保序。
+      const batchResults = await this.execToolBatch(toolCalls, batchId);
       for (let i = 0; i < toolCalls.length; i++) {
         const call = toolCalls[i];
         // 重复调用劝告守卫（学 DSH 账本纪律）：同签名第 ≥2 次 → 结果追加劝告，引导查账改道
         const sig = call.name + ":" + JSON.stringify(summarizeArgs(call.arguments));
         const nth = (this.repeatToolSigs.get(sig) ?? 0) + 1;
         this.repeatToolSigs.set(sig, nth);
-        let result = pooled ? pooled[i] : await this.execTool(call);
+        let result = batchResults[i] ?? "[已中止]";
         this.turnNotes.push(call.name + ": " + result.replace(/\s+/g, " ").slice(0, 120)); // goal 验收素材
         if (nth >= 2) {
           result +=
@@ -695,6 +1346,7 @@ export class ChatAgent {
         }
         // 账本铁律（DSH：model-visible ⟺ logged）：回流给模型的结果必入账，摘要留足细节供 query_ledger 自查
         this.journal.append("tool_result", `${call.name} → ${result.slice(0, 240)}`, { tool: call.name });
+        this.recordWorkTaskEvidence(`结果 ${call.name}：${result.slice(0, 1400)}`);
         // 工具产出后可能有新证据入账，下一步前同步给小逻
         this.injectEvidenceIfNeeded();
         this.messages.push({
@@ -717,41 +1369,85 @@ export class ChatAgent {
       }
     }
 
-    ports.postUI("status", "本轮步数已用尽，先回复到这里——继续发消息即可接着干。");
-    this.journal.append("turn_end", `步数用尽（${config.maxStepsPerTurn} 步），走软收尾`);
+    const progressed =
+      this.turnToolCalls > 0 ||
+      this.turnChangedFiles.size > 0 ||
+      this.turnHadArtifact ||
+      this.lastVerifyResult === "pass";
+    ports.postUI(
+      "status",
+      progressed
+        ? "本轮步数用尽，但还有进展——小逻会自动接着做下一段。"
+        : "本轮步数用尽，没有检测到新的工具动作，先停在这里。",
+      { tool: "turn_soft_close", ok: progressed, progressed },
+    );
+    this.journal.append("turn_end", `步数用尽（${config.maxStepsPerTurn} 步），走软收尾；progressed=${progressed}`);
     // 软收尾（P2-7）：不再"断在半句"，给一次只写收尾的回合——不开新任务，把进度与下一步说清
     const closing = await this.softClose(tools, config.maxStepsPerTurn);
-    return { usedTokens: this.usedTokens, steps: config.maxStepsPerTurn, closedBy: closing ? "soft" : undefined };
+    return {
+      usedTokens: this.usedTokens,
+      steps: config.maxStepsPerTurn,
+      closedBy: closing ? "soft" : undefined,
+      progressed,
+    };
   }
 
   /**
    * 软收尾：步数/预算到顶后的一次性收尾回合。
    * 只写总结，不执行工具（返回里的 toolCalls 直接丢弃）；token 已过硬顶就不再花这一次。
    */
-  private async softClose(tools: unknown[], steps: number): Promise<boolean> {
+  private async softClose(tools: unknown[], steps: number, force = false): Promise<boolean> {
     const { ports, config } = this.opts;
-    if (this.turnTokens >= config.tokenBudgetHard) return false;
-    this.messages.push({
-      role: "system",
+    if (this.closingAttempted) return false;
+    this.closingAttempted = true;
+    // 常规软收尾仍受硬顶约束；预算硬顶调用时由 force 放行这一次“只写收尾”的额度。
+    if (!force && this.turnTokens >= config.tokenBudgetHard) return false;
+    const closingPrompt = {
+      role: "system" as const,
       content:
-        "[系统提示] 本轮步数已到上限。现在只做收尾：用简洁条目说清 1) 已完成什么（含产物路径）2) 没做完的是什么、卡在哪 3) 下一步从哪接着做。不要调用工具，不要再开新任务。",
-    });
+        "[系统收尾] 本轮执行预算到上限，现在结束本轮并保留断点。不要再调用任何工具，写阶段性答复，按三部分：1) 已完成并验证了什么（有产物就给路径）；2) 没完成或没验证的是什么；3) 下一步最小动作（如果继续做，第一件事是什么）。不要用“还在处理/马上”这类过程话术，不要以等待心跳结尾；没做完就明确说没做完。系统会自动续跑，不要要求老板再发“继续”。",
+    };
+    this.messages.push(closingPrompt);
     try {
       ports.streamUI?.begin();
       const resp = await this.callWithRetry(tools);
       this.usedTokens += resp.usage.promptTokens + resp.usage.completionTokens;
       this.turnTokens += resp.usage.promptTokens + resp.usage.completionTokens;
       const text = (resp.content ?? "").trim();
-      if (!text) return false;
-      ports.postUI("assistant", text, { fromStream: true });
-      this.journal.append("assistant", text.slice(0, 240));
-      return true;
+      if (text) {
+        this.messages.push({ role: "assistant", content: text });
+        ports.postUI("assistant", text, { fromStream: true, closing: "model" });
+        this.journal.append("assistant", text.slice(0, 240));
+        return true;
+      }
     } catch (error) {
       this.journal.append("llm_error", `软收尾失败：${error instanceof Error ? error.message : String(error)}`);
-      return false;
     } finally {
+      // 收尾提示只服务这一次调用，不能留在下一轮上下文里让模型误以为还在收尾。
+      const closingIndex = this.messages.lastIndexOf(closingPrompt);
+      if (closingIndex >= 0) this.messages.splice(closingIndex, 1);
       ports.streamUI?.end();
     }
+    // 模型没给出可展示的收尾时，系统补一条明确终态；对话不能停在“等待/自动继续”上。
+    const fallback = this.buildFallbackClosing(steps);
+    this.messages.push({ role: "assistant", content: fallback });
+    ports.postUI("assistant", fallback, { fromStream: false, closing: "fallback" });
+    this.journal.append("assistant", `[fallback closing] ${fallback.slice(0, 240)}`);
+    return true;
+  }
+
+  /** 模型收尾失败时的确定性终态摘要：只陈述本轮真实动作，不编造验证结果。 */
+  private buildFallbackClosing(steps: number): string {
+    const files = [...this.turnChangedFiles].filter(Boolean).slice(0, 5);
+    const lines = ["【本轮收尾】"];
+    if (files.length) lines.push(`已完成：写入/修改 ${files.map((f) => `\`${f}\``).join("、")}。`);
+    if (this.turnHadArtifact) lines.push("已生成可预览或可交付的产物。");
+    if (this.lastVerifyResult === "pass") lines.push("验证：已通过。");
+    else if (this.lastVerifyResult === "fail") lines.push("验证：未通过，需要继续修。");
+    if (!files.length && !this.turnHadArtifact) lines.push("本轮没有新增写盘；已有产物仍保留在交付目录。");
+    lines.push("断点：最终说明与验收结论还没补齐。");
+    lines.push(`本轮共执行 ${steps} 步，断点已保留；系统会自动续跑，不需要再输入“继续”。`);
+    return lines.join("\n\n");
   }
 
   /** 证据账本有新增 → 注入一条系统消息（含 #rN 清单与引用纪律） */
@@ -766,17 +1462,17 @@ export class ChatAgent {
 
   /**
    * 改完必跑强制闸门（学 Codex "改完必须真跑测试/lint，拿真输出说话"）：
-   * 本轮动过代码文件、但收尾时验证仍未通过 → 阻断收尾，注入提醒强制续跑。
-   * 每轮最多强制一次（verifyGateUsed）；预算不足或无命令通道时放行不阻断，
+   * 本轮动过代码文件、但收尾时验证仍未通过 → 阻断收尾，注入提醒强制续跑修到有证据。
+   * 每轮最多强制 3 次（verifyGateAttempts）；预算不足或无命令通道时放行不阻断，
    * 但 journal 留痕"未验证交付"，保持 fail-safe 不 fail-dead。
    */
   private enforceVerifyGate(step: number): boolean {
     const { config, ports } = this.opts;
-    if (this.verifyGateUsed || this.aborted) return false;
+    if (this.verifyGateAttempts >= 3 || this.aborted) return false;
     // VISION-GATE 看图验收闸：预览过 UI 却一次都没截图看过 → 拦（学 codex：验收是 agent 自己的责任）
     // 碰过 UI 就算：预览过页面，或本轮写了可直接预览的网页产物（哪怕忘了调 preview_code）
     const uiTouched = this.turnPreviewedUi || (this.turnWroteCode && Boolean(this.lastCode) && isPreviewable(this.lastCode!));
-    const needVision = Boolean(ports.vision) && uiTouched && !this.visionCheckedThisTurn;
+    const needVision = Boolean(ports.vision || ports.render) && uiTouched && !this.visionCheckedThisTurn;
     // 改完必跑闸：动过代码但没有验证通过证据 → 拦
     const needCommand = this.lastVerifyResult !== 'pass' && this.dirtyCodeFiles.size > 0 && Boolean(ports.command);
     if (!needVision && !needCommand) return false;
@@ -785,9 +1481,10 @@ export class ChatAgent {
       return false;
     }
     this.verifyGateUsed = true;
+    this.verifyGateAttempts += 1;
     const files = [...this.dirtyCodeFiles].slice(0, 5);
     const visionMsg = needVision
-      ? '[系统提示·看图验收] 本轮预览了页面，但你一次都没截图看过效果。立刻 inspect_screen 截一张自己看：版式、文案、交互是否符合老板要求。看着不对直接改，改完再截，循环到对为止。严禁把验收抛回给老板（不许说「你看看效果如何」），效果好不好你自己看图判断，然后把结论如实汇报。'
+      ? '[系统提示·看图验收] 本轮预览了页面，但你一次都没截图看过效果。立刻用 ' + (ports.vision ? 'inspect_screen' : 'render_screenshot') + ' 截一张自己看：版式、文案、交互是否符合老板要求。看着不对直接改，改完再截，循环到对为止。严禁把验收抛回给老板（不许说「你看看效果如何」），效果好不好你自己看图判断，然后把结论如实汇报。'
       : '';
     const msg =
       this.lastVerifyResult === "fail"
@@ -797,7 +1494,13 @@ export class ChatAgent {
     const gateMsg = [visionMsg, commandMsg].filter(Boolean).join(String.fromCharCode(10, 10));
     this.journal.append('turn_end', '收尾被强制验证闸拦截（' + (needVision ? '未看图验收' : '') + (needVision && needCommand ? '+' : '') + (this.lastVerifyResult ?? '未验证') + '）');
     this.messages.push({ role: 'system', content: gateMsg });
-    this.opts.ports.postUI('status', needVision ? '收尾前强制看图验收：预览过的页面必须自己截图看过效果才能交付。' : '收尾前强制验证：改了代码必须真跑一次测试/lint 拿证据。');
+    this.opts.ports.postUI(
+      'status',
+      needVision
+        ? '收尾前强制看图验收：预览过的页面必须自己截图看过效果才能交付。'
+        : `收尾前强制验证（第 ${this.verifyGateAttempts} 次）：改了代码必须真跑一次测试/lint 拿证据。`,
+      { tool: 'verify_gate', ok: false, attempt: this.verifyGateAttempts },
+    );
     return true;
   }
 
@@ -827,28 +1530,83 @@ export class ChatAgent {
     return true;
   }
 
+  /** 判断上一条是不是已经交付的实质回答（而不是「我准备做…」的空计划） */
+  private isSubstantiveAnswer(text: string): boolean {
+    const content = (text ?? "").trim();
+    if (!content) return false;
+    if (content.length >= 500) return true;
+    return /参考来源|引用来源|#r\d+|根据.{0,16}(文档|附件|材料|原稿)|结论|总结/.test(content);
+  }
+
+  /**
+   * 清单完成闸（PLAN-GATE）：todo_write 里还有 pending，但模型已经动过手就想收尾。
+   * 这时不是“光说不做”，空手闸不会拦；可老板看到的是任务做了一半就停了。
+   * 强制续跑最多 2 次，让模型把剩余步骤推进完或明确改清单，再允许收口。
+   */
+  private enforcePlanCompletionGate(step: number, userText: string): boolean {
+    const { config, ports } = this.opts;
+    if (this.planGateAttempts >= 2 || this.aborted) return false;
+    // 零工具轮交给空手闸，避免两道闸对同一轮重复施压
+    if (this.turnToolCalls === 0 && !this.turnHadArtifact) return false;
+    const pending = this.planTodos.filter((t) => t.status !== "complete");
+    if (pending.length === 0) return false;
+    const wantsArtifact = looksLikeBuildRequest(userText) || /继续|接着|往下|接着做/.test(userText);
+    // 清单必须是本轮或上一轮留下的，不能拿很早以前的旧清单拽住闲聊
+    if (this.planTodosTurnId !== this.turnId && this.planTodosTurnId !== this.turnId - 1) return false;
+    if (!wantsArtifact && this.planTodosTurnId !== this.turnId) return false;
+    if (step + 1 >= config.maxStepsPerTurn || this.turnTokens >= config.tokenBudgetSoft) {
+      this.journal.append("turn_end", `清单未完成但预算/步数不足，放行收尾（剩 ${pending.length} 步）`);
+      return false;
+    }
+    this.planGateAttempts += 1;
+    this.journal.append("turn_end", `清单完成闸拦截（第 ${this.planGateAttempts} 次）：还剩 ${pending.length} 步未完成`);
+    this.messages.push({
+      role: "system",
+      content:
+        "[系统提示·清单未完成] 你的 todo_write 清单里还有 " +
+        pending.length +
+        " 步没完成（" +
+        pending.slice(0, 5).map((t) => t.content).join("；") +
+        "）。不要现在收尾：继续调用工具把剩余步骤做完；如果其中某步已经不需要做，先用 todo_write 把它标成 complete 或删掉，再收尾。",
+    });
+    ports.postUI(
+      "status",
+      `任务清单还剩 ${pending.length} 步，小逻继续推进（${this.planGateAttempts}/2）。`,
+      { tool: "plan_gate", ok: false, attempt: this.planGateAttempts, pending: pending.slice(0, 5) },
+    );
+    return true;
+  }
+
   /**
    * 空手收尾闸（PROGRESS-GATE，学 Codex「说了就要做」）：本轮一个工具都没调、也没产出任何产物，
-   * 却想在「老板要产物」或「清单还有未完成步骤」的话头上收尾 → 阻断，强制续跑一次真动手。
-   * 每轮最多拦 1 次（progressGateUsed）；预算/步数不足放行并 journal 留痕；
-   * 提示语保留出口——老板其实只是提问时，让小逻正常回答而不是硬凑产物。
+   * 却想在「老板要产物」或「清单还有未完成步骤」的话头上收尾 → 阻断，强制续跑真动手。
+   * 每轮最多拦 2 次（progressGateAttempts）；两次都没有实际动作才收口；
+   * 预算/步数不足放行并 journal 留痕；提示语保留出口——老板其实只是提问时，正常回答而不是硬凑产物。
    */
-  private enforceProgressGate(step: number, userText: string): boolean {
+  private enforceProgressGate(step: number, userText: string, assistantText: string): boolean {
     const { config, ports } = this.opts;
-    if (this.progressGateUsed || this.aborted) return false;
+    if (this.progressGateAttempts >= 2 || this.aborted) return false;
     if (this.turnToolCalls > 0 || this.turnHadArtifact) return false;
     const pending = this.planTodos.filter((t) => t.status !== "complete");
     const wantsArtifact = looksLikeBuildRequest(userText);
     if (pending.length === 0 && !wantsArtifact) return false;
+    // 老清单不该把「已经完整回答」的轮次再拽回去续跑：上一条如果是实质回答，
+    // 而不是「我将要做…」的空计划，放行收尾，避免同一条问题产出第二份重复回答。
+    if (!wantsArtifact && pending.length > 0 && this.isSubstantiveAnswer(assistantText)) {
+      this.journal.append("turn_end", "空手收尾放行：上一条已是完整回答，不因旧清单强制续跑");
+      return false;
+    }
     if (step + 1 >= config.maxStepsPerTurn || this.turnTokens >= config.tokenBudgetSoft) {
       this.journal.append("turn_end", `空手收尾放行（预算/步数不足）：${wantsArtifact ? "老板要产物 " : ""}${pending.length ? "清单未完成 " : ""}`);
       return false;
     }
     this.progressGateUsed = true;
+    this.progressGateAttempts += 1;
+    this.progressGatePending = true;
     const reason = pending.length
       ? `任务清单还有 ${pending.length} 步没完成（${pending.slice(0, 3).map((t) => t.content).join("；")}）`
       : "老板这句话要的是一个可交付的产物";
-    this.journal.append("turn_end", `收尾被空手闸拦截：只宣布计划、零工具调用（${reason}）`);
+    this.journal.append("turn_end", `收尾被空手闸拦截（第 ${this.progressGateAttempts} 次）：只宣布计划、零工具调用（${reason}）`);
     this.messages.push({
       role: "system",
       content:
@@ -857,7 +1615,13 @@ export class ChatAgent {
         "。现在立刻动手，用 write_code / write_file 把产物真写出来，再用工具验证，严禁把计划复述一遍交差。" +
         "若老板这句话其实只是提问或闲聊、并不需要产物，就直接正常回答；确实缺关键信息没法动手，就 ask_user 或一句话向老板问清再收尾，别硬凑产物、也别自己猜。",
     });
-    ports.postUI("status", "收尾前强制动手闸：光说计划不算交付，小逻这就真写。");
+    ports.postUI(
+      "status",
+      this.progressGateAttempts === 1
+        ? "收尾前强制动手闸：光说计划不算交付，小逻这就真写。"
+        : "第二次强制动手：仍没有实际动作，这次必须写文件或跑命令。",
+      { tool: "progress_gate", ok: false, attempt: this.progressGateAttempts },
+    );
     return true;
   }
 
@@ -877,7 +1641,7 @@ export class ChatAgent {
     this.journal.append("turn_end", `closing 提醒：${verdict.problems.join("；")}`);
     this.messages.push({
       role: "system",
-      content: `[系统提示] 交付检查：${verdict.problems.join("；")}。老板下一条消息时请先补上这些再推进。`,
+      content: `[系统提示] 交付检查：${verdict.problems.join("；")}。下一步（包括系统自动续跑）先补上这些再推进。`,
     });
     return content;
   }
@@ -918,9 +1682,209 @@ export class ChatAgent {
     this.journal.append("turn_end", `验收提醒：${list}`.slice(0, 160));
     this.messages.push({
       role: "system",
-      content: `[系统提示] 验收核对发现产物可能存在问题：${list}。老板下一条消息时先确认或补齐这些，再推进新需求。`,
+      content: `[系统提示] 验收核对发现产物可能存在问题：${list}。下一步（包括系统自动续跑）先确认或补齐这些，再推进新需求。`,
     });
     ports.postUI("status", `验收核对发现 ${problems.length} 个潜在问题，下一轮先跟你确认。`);
+  }
+
+  /** 普通工作任务验收证据：保留本轮工具调用参数与输出，供确定性/语义验收核对 */
+  private recordWorkTaskEvidence(entry: string): void {
+    if (!this.workContract) return;
+    this.turnToolEvidence.push(entry.slice(0, 1600));
+    if (this.turnToolEvidence.length > 16) {
+      this.turnToolEvidence.splice(0, this.turnToolEvidence.length - 16);
+    }
+  }
+
+  private buildWorkContractEvidence(finalContent: string): string {
+    const parts = [`【最终回复】\n${finalContent.trim().slice(0, 5000)}`, ...this.turnToolEvidence];
+    if (this.lastCode) {
+      const files = this.lastCode.files
+        .slice(0, 4)
+        .map((file) => `文件 ${file.path}：\n${file.content.slice(0, 500)}`)
+        .join("\n");
+      parts.push(`【代码产物】\n${summarizeCodeArtifact(this.lastCode)}\n${files}`);
+    }
+    return parts.filter(Boolean).join("\n\n").slice(-15000);
+  }
+
+  /**
+   * 普通工作任务正式验收闭环（与愿望式任务同一套 Result Evaluator 内核）：
+   *  - 确定性检查直接判（关键词/文本长度/分辨率/时长/画幅）；
+   *  - 其余验收项交给独立验收调用（不带解题上下文，只喂证据与验收标准）；
+   *  - 未通过项带回原因注入下一轮，强制返工，最多 2 轮；通过/不可用如实回传宿主。
+   */
+  private async enforceWorkContractGate(step: number, finalContent: string): Promise<boolean> {
+    const contract = this.workContract;
+    if (!contract || this.aborted) return false;
+    const wish = workContractToWishSpec(contract);
+    if (!wish.acceptance.length) return false;
+    const MAX_WORK_CONTRACT_REWORK = 2;
+    const facts = buildWorkTaskFacts(finalContent, this.turnToolEvidence);
+    const result = await evaluateAcceptanceContract({
+      wish,
+      facts,
+      evidence: this.buildWorkContractEvidence(finalContent),
+      subject: "任务",
+      verifierModelId: this.opts.model,
+      verify: async (prompt: string) => {
+        const resp = await this.opts.ports.callLLM({
+          messages: [
+            {
+              role: "system",
+              content: "你是独立的验收员，只依据给出的产出证据逐条判定验收标准，不替产出辩护。",
+            },
+            { role: "user", content: prompt },
+          ],
+          tools: [],
+          model: this.opts.model,
+          ...(this.turnAbort ? { signal: this.turnAbort.signal } : {}),
+        });
+        this.usedTokens += resp.usage.promptTokens + resp.usage.completionTokens;
+        this.turnTokens += resp.usage.promptTokens + resp.usage.completionTokens;
+        return resp.content;
+      },
+    });
+
+    // 媒体视觉质量抽检：普通工作任务交付图片时，交给宿主视觉模型看画面；未接入/无模型不阻塞
+    let mediaAudit:
+      | Awaited<ReturnType<NonNullable<ChatAgentPorts["auditMediaVisuals"]>>>
+      | null = null;
+    const hasImageDeliverable = facts.media.some(
+      (item) => item.kind === "image" && Boolean(item.url?.trim()),
+    );
+    if (
+      !result.unavailable &&
+      hasImageDeliverable &&
+      this.opts.ports.auditMediaVisuals
+    ) {
+      try {
+        mediaAudit = await this.opts.ports.auditMediaVisuals({
+          media: facts.media.map((item) => ({
+            kind: item.kind,
+            ...(item.url ? { url: item.url } : {}),
+            ...(item.width ? { width: item.width } : {}),
+            ...(item.height ? { height: item.height } : {}),
+            ...(item.duration ? { duration: item.duration } : {}),
+          })),
+          criteria: wish.acceptance.map((item) => item.text),
+        });
+      } catch {
+        mediaAudit = null;
+      }
+    }
+    const visualAuditRan = Boolean(mediaAudit?.ran);
+    const visualFailedIssues =
+      visualAuditRan && mediaAudit && !mediaAudit.passed
+        ? collectMediaVisualFailures(mediaAudit)
+        : [];
+    const effectiveFailed = [
+      ...result.failed,
+      ...(visualFailedIssues.length
+        ? [
+            {
+              id: "media.visual",
+              text: "媒体视觉质量抽检",
+              reason: visualFailedIssues.join("；"),
+              via: "model" as const,
+            },
+          ]
+        : []),
+    ];
+    const auditTotal = result.total + (visualAuditRan ? 1 : 0);
+    const auditPassed =
+      result.passed + (visualAuditRan && mediaAudit?.passed ? 1 : 0);
+    const verdict = [
+      result.verdict,
+      visualAuditRan
+        ? mediaAudit?.passed
+          ? "媒体视觉抽检通过"
+          : "媒体视觉抽检未通过"
+        : "",
+    ]
+      .filter(Boolean)
+      .join("；");
+    const passed =
+      !result.unavailable &&
+      effectiveFailed.length === 0 &&
+      auditPassed === auditTotal;
+    this.lastWorkEvaluation = {
+      passed,
+      total: auditTotal,
+      passedCount: auditPassed,
+      verdict,
+      reworkRounds: this.workContractReworkAttempts,
+      ...(result.unavailable ? { unavailable: result.unavailable.message } : {}),
+      ...(mediaAudit
+        ? {
+            mediaAudit: {
+              ran: mediaAudit.ran,
+              passed: mediaAudit.passed,
+              sampled: mediaAudit.sampled,
+              passedCount: mediaAudit.passedCount,
+              ...(mediaAudit.modelId ? { modelId: mediaAudit.modelId } : {}),
+              ...(mediaAudit.unavailableReason
+                ? { unavailableReason: mediaAudit.unavailableReason }
+                : {}),
+              issues: collectMediaVisualFailures(mediaAudit),
+            },
+          }
+        : {}),
+      failed: effectiveFailed.map((item) => ({
+        text: item.text,
+        reason: item.reason,
+        via: item.via,
+      })),
+    };
+    if (result.unavailable) {
+      this.journal.append("turn_end", `Result Evaluator 未完成：${result.unavailable.message}`.slice(0, 200));
+      this.opts.ports.postUI("status", `Result Evaluator：${result.verdict}`, {
+        tool: "result_evaluator",
+        ok: false,
+        unavailable: true,
+        total: result.total,
+        passed: result.passed,
+      });
+      return false;
+    }
+    if (passed) {
+      this.journal.append("turn_end", `Result Evaluator 通过（${auditPassed}/${auditTotal}）`.slice(0, 160));
+      this.opts.ports.postUI(
+        "status",
+        `Result Evaluator 验收通过（${auditPassed}/${auditTotal}）：${verdict}`,
+        { tool: "result_evaluator", ok: true, total: auditTotal, passed: auditPassed },
+      );
+      return false;
+    }
+    const failedList = effectiveFailed.slice(0, 4);
+    const failedText = failedList.map((item) => `${item.text}（${item.reason}）`).join("；");
+    if (this.workContractReworkAttempts >= MAX_WORK_CONTRACT_REWORK || step + 1 >= this.opts.config.maxStepsPerTurn) {
+      this.journal.append("turn_end", `Result Evaluator 未通过（已达返工上限）：${failedText}`.slice(0, 200));
+      this.opts.ports.postUI(
+        "status",
+        `Result Evaluator 未通过（${auditPassed}/${auditTotal}），已达返工上限：${failedText}`,
+        { tool: "result_evaluator", ok: false, total: auditTotal, passed: auditPassed },
+      );
+      return false;
+    }
+    this.workContractReworkAttempts += 1;
+    this.lastWorkEvaluation.reworkRounds = this.workContractReworkAttempts;
+    this.journal.append("turn_end", `Result Evaluator 未通过：${failedText}`.slice(0, 200));
+    this.opts.ports.postUI(
+      "status",
+      `Result Evaluator 验收未通过（${auditPassed}/${auditTotal}），按未通过项返工（${this.workContractReworkAttempts}/${MAX_WORK_CONTRACT_REWORK}）…`,
+      { tool: "result_evaluator", ok: false, total: auditTotal, passed: auditPassed },
+    );
+    this.messages.push({
+      role: "system",
+      content:
+        "[系统提示·Result Evaluator 验收未通过]\n以下验收标准未通过：\n" +
+        failedList
+          .map((item, index) => `${index + 1}. ${item.text}\n   原因：${item.reason}`)
+          .join("\n") +
+        "\n请直接针对未通过项返工、补齐证据，再重新给最终交付；不要只解释原因或重复原答复。",
+    });
+    return true;
   }
 
   // ---------- LLM 治理（规划时代继承） ----------
@@ -937,7 +1901,10 @@ export class ChatAgent {
     // 分级重试（阶段2）：瞬态错退避重试；仍败抛出走中断保留
     for (let attempt = 0; ; attempt++) {
       // 流式只开给主回合并只开首试：重试第≥2 次关掉，防 UI 卡在上一次的流占位上
-      req.onDelta = attempt === 0 ? this.opts.ports.streamUI?.delta : undefined;
+      req.onDelta =
+        attempt === 0 && !this.progressGatePending
+          ? this.opts.ports.streamUI?.delta
+          : undefined;
       try {
         return await this.opts.ports.callLLM(req);
       } catch (err) {
@@ -1000,6 +1967,43 @@ export class ChatAgent {
 
   // ---------- 工具执行 ----------
 
+  /** P1-2：每步工具批次一个稳定 batchId；本步内 planned/started/completed 与 journal 共用 */
+  private nextToolBatchId(): string {
+    this.toolBatchSeq += 1;
+    return `b${this.turnId || 0}-s${this.currentStep}-${this.toolBatchSeq}`;
+  }
+
+  /** P1-1：模型偶尔不给 tool_call id（或子 Agent 直接构造调用），补一个稳定 id 供生命周期账本配对 */
+  private ensureToolCallId(call: ToolCall): string {
+    if (typeof call.id === "string" && call.id.trim()) return call.id;
+    this.toolCallSeq += 1;
+    const id = `call_${this.turnId || 0}_${this.currentStep}_${this.toolCallSeq}`;
+    call.id = id;
+    return id;
+  }
+
+  /** P1-1：把工具生命周期交给宿主（服务端线程宿主写事件流；未实现则静默跳过，不影响执行） */
+  private emitToolLifecycle(
+    event: Pick<ToolLifecycleEvent, "toolCallId" | "tool" | "phase" | "sideEffect"> & { batchId?: string },
+  ): void {
+    const callback = this.opts.ports.onToolLifecycle;
+    if (!callback) return;
+    const batchId = event.batchId ?? this.currentToolBatchId;
+    try {
+      callback({
+        ...event,
+        turnId: this.turnId,
+        step: this.currentStep,
+        ...(batchId ? { batchId } : {}),
+      });
+    } catch (error) {
+      this.journal.append(
+        "host",
+        `工具生命周期回调失败（${event.tool}/${event.phase}）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   /**
    * 工具执行 + 分级重试（阶段2）：
    *  - 瞬态错（网络/超时类）自动重试 1 次（800ms 退避），仍败才进熔断；
@@ -1007,15 +2011,27 @@ export class ChatAgent {
    */
   private async execTool(call: ToolCall): Promise<string> {
     if (this.aborted) return "[已中止]";
+    const argsJson = JSON.stringify(call.arguments ?? {});
     const span = this.currentTraceId
       ? startSpan("tool." + call.name, {
           traceId: this.currentTraceId,
-          attributes: { argsChars: JSON.stringify(call.arguments ?? {}).length },
+          attributes: {
+            argsChars: argsJson.length,
+            // P1-10 统一可观测性：一条 trace 内可定位会话/回合/步/工具调用/模型与入参摘要
+            conversationId: this.opts.conversationId,
+            turnId: this.turnId,
+            step: this.currentStep,
+            toolName: call.name,
+            toolCallId: call.id ?? "",
+            model: this.opts.model,
+            argsPreview: argsJson.slice(0, 180),
+          },
         })
       : null;
-    let spanStatus: "ok" | "error" = "ok";
+    let spanStatus: "ok" | "error" | "aborted" = "ok";
+    const pipelineStages: Record<string, number> = {};
     try {
-      return await this.dispatchTool(call);
+      return await this.dispatchToolWithHooks(call, pipelineStages);
     } catch (err) {
       spanStatus = "error";
       if (classifyError(err) === "transient") {
@@ -1029,7 +2045,7 @@ export class ChatAgent {
         );
         try {
           if (this.aborted) return "[已中止]";
-          const retried = await this.dispatchTool(call);
+          const retried = await this.dispatchToolWithHooks(call, pipelineStages);
           spanStatus = "ok"; // 重试成功：按恢复成功记
           return retried;
         } catch (err2) {
@@ -1040,7 +2056,25 @@ export class ChatAgent {
       const msg = `工具 ${call.name} 执行异常：${err instanceof Error ? err.message : String(err)}`;
       return this.trackFailure(call.name, msg);
     } finally {
-      span?.end(spanStatus);
+      if (this.aborted) spanStatus = "aborted";
+      span?.end(
+        spanStatus,
+        Object.keys(pipelineStages).length ? { pipelineStages: JSON.stringify(pipelineStages) } : undefined,
+      );
+    }
+  }
+
+  /** 长工具心跳：单工具长时间运行也给界面可见信号，不让长命令/大文件扫描静默 */
+  private async execToolWithHeartbeat(call: ToolCall): Promise<string> {
+    let toolWaitTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      this.opts.ports.postUI("status", `正在执行 ${call.name}，已等待 10 秒…`, { tool: "tool_wait", ok: true });
+      this.journal.append("tool_wait", `${call.name} 执行超过 10 秒`);
+    }, 10_000);
+    try {
+      return await this.execTool(call);
+    } finally {
+      if (toolWaitTimer) clearTimeout(toolWaitTimer);
+      toolWaitTimer = null;
     }
   }
 
@@ -1053,11 +2087,119 @@ export class ChatAgent {
         const i = next;
         next += 1;
         if (i >= calls.length) return;
-        results[i] = this.aborted ? "[已中止]" : await this.execTool(calls[i]);
+        results[i] = this.aborted ? "[已中止]" : await this.execToolWithHeartbeat(calls[i]);
       }
     };
     await Promise.all(Array.from({ length: Math.min(limit, calls.length) }, () => worker()));
     return results;
+  }
+
+  /**
+   * P1-2 混合批次调度（对齐 Codex/DSH 的批处理语义，但保守保序）：
+   *  - 连续只读段：有界并行（上限 READONLY_POOL_LIMIT），结果按模型给定顺序落位；
+   *  - 写/执行/外部工具：串行栅栏，前一段只读排干后才执行，后一段只读也等它结束再开跑；
+   *  - 这样同一批里既有 read_file 又有 write_file 时，读仍然并行，写严格按模型顺序执行，不会互相踩。
+   */
+  private async execToolBatch(calls: ToolCall[], batchId: string): Promise<string[]> {
+    const results = new Array<string>(calls.length);
+    const previousBatchId = this.currentToolBatchId;
+    this.currentToolBatchId = batchId;
+    let readonlyRuns = 0;
+    let sideEffectCalls = 0;
+    let index = 0;
+    try {
+      while (index < calls.length) {
+        if (this.aborted) {
+          for (let rest = index; rest < calls.length; rest += 1) results[rest] = "[已中止]";
+          break;
+        }
+        const call = calls[index];
+        if (READONLY_PARALLEL_TOOLS.has(call.name)) {
+          let end = index + 1;
+          while (end < calls.length && READONLY_PARALLEL_TOOLS.has(calls[end].name)) end += 1;
+          readonlyRuns += 1;
+          const slice = calls.slice(index, end);
+          const out =
+            slice.length > 1
+              ? await this.execToolPool(slice, READONLY_POOL_LIMIT)
+              : [await this.execToolWithHeartbeat(slice[0])];
+          for (let offset = 0; offset < out.length; offset += 1) results[index + offset] = out[offset];
+          index = end;
+          continue;
+        }
+        sideEffectCalls += 1;
+        results[index] = await this.execToolWithHeartbeat(call);
+        index += 1;
+      }
+    } finally {
+      this.currentToolBatchId = previousBatchId;
+    }
+    if (calls.length > 1) {
+      this.journal.append(
+        "tool_batch",
+        `批次 ${batchId}：${calls.length} 个调用（只读并行段 ${readonlyRuns}，副作用串行 ${sideEffectCalls}）`,
+        { batchId, size: calls.length, readonlyRuns, sideEffectCalls, aborted: this.aborted },
+      );
+    }
+    return results;
+  }
+
+  /**
+   * 统一工具管线：validate → pre → approve → guard → execute → post → settle。
+   * 包括 MCP 在内的所有工具都走这里，避免任何分支提前 return 绕过钩子。
+   * 审批闸门本身在工具内部（命令/写文件/服务等）按 scope 触发，这里保留 approve 阶段位供后续统一接入。
+   */
+  private async dispatchToolWithHooks(
+    call: ToolCall,
+    stageDurations?: Record<string, number>,
+  ): Promise<string> {
+    const configuredTimeout = Number(process.env.XIAOLUO_TOOL_TIMEOUT_MS);
+    const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 900_000;
+    const toolCallId = this.ensureToolCallId(call);
+    const sideEffect = toolSideEffectOf(call.name);
+    let started = false;
+    let completed = false;
+    try {
+      return await runToolPipeline<string>({
+        name: call.name,
+        timeoutMs,
+        isAborted: () => this.aborted,
+        abortedResult: () => "[已中止]",
+        onStage: (stage, durationMs) => {
+          if (stageDurations) {
+            stageDurations[stage] = (stageDurations[stage] ?? 0) + durationMs;
+          }
+        },
+        validate: ({ name }) => {
+          if (!name || !name.trim()) return { blocked: true, result: "未知工具：工具名为空" };
+          return undefined;
+        },
+        pre: async () => {
+          const blocked = await this.checkPreToolHooks(call);
+          return blocked ? { blocked: true, result: blocked } : { blocked: false };
+        },
+        approve: () => ({ blocked: false }),
+        guard: () => (this.aborted ? { blocked: true, result: "[已中止]" } : { blocked: false }),
+        execute: async () => {
+          started = true;
+          this.emitToolLifecycle({ toolCallId, tool: call.name, phase: "started", sideEffect });
+          return await this.dispatchTool(call);
+        },
+        post: async (result) => result + (await this.runPostToolHooks(call)),
+        settle: (result) => {
+          const settled = typeof result === "string" ? result : String(result ?? "");
+          completed = true;
+          this.emitToolLifecycle({ toolCallId, tool: call.name, phase: "completed", sideEffect });
+          return settled;
+        },
+      });
+    } finally {
+      // 未进入 execute 就被 validate/pre/guard/abort 短路：记 blocked 终态，避免误判成 unknown-outcome。
+      // 已 started 但没走到 settle（超时/执行异常/post 失败/中止）则故意不补终态——按结果未知保守处理。
+      if (!started && !completed) {
+        this.emitToolLifecycle({ toolCallId, tool: call.name, phase: "blocked", sideEffect });
+      }
+    }
   }
 
   /** 工具分发：各 exec* 分支（抛出的异常由 execTool 分级处置） */
@@ -1067,18 +2209,19 @@ export class ChatAgent {
     // MCP 资源（学 Codex 的内置两件套）：不进 mcp__ 命名空间，走宿主 resources 口
     if (call.name === "list_mcp_resources") return await this.execListMcpResources(call);
     if (call.name === "read_mcp_resource") return await this.execReadMcpResource(call);
-    // PreToolUse 钩子（学 kimi-code hooks）：工作区 hooks.toml 可配拦截规则，拦下时把原因回流给模型改道
-    const hookBlock = await this.checkPreToolHooks(call);
-    if (hookBlock) return hookBlock;
     switch (call.name) {
       case "write_code":
         return this.execWriteCode(call);
       case "preview_code":
         return this.execPreviewCode(call);
+      case "publish_plugin":
+        return await this.execPublishPlugin(call);
       case "read_current_program":
         return this.execReadCurrentProgram(call);
       case "generate_media":
         return await this.execGenerateMedia(call);
+      case "app_bridge":
+        return await this.execAppBridge(call);
       case "ask_user":
         return await this.execAskUser(call);
       case "web_search":
@@ -1101,10 +2244,14 @@ export class ChatAgent {
         return await this.execDeleteFile(call);
       case "dispatch_subagent":
         return await this.execDispatchSubagent(call);
+      case "collab_board":
+        return this.execCollabBoard(call);
       case "run_command":
         return await this.execRunCommand(call);
       case "run_code":
         return await this.execRunCode(call);
+      case "code_mode":
+        return await this.execCodeMode(call);
       case "write_stdin":
         return await this.execWriteStdin(call);
       case "list_sessions":
@@ -1121,6 +2268,10 @@ export class ChatAgent {
         return await this.execGit(call);
       case "inspect_screen":
         return await this.execInspectScreen(call);
+      case "render_screenshot":
+        return await this.execRenderScreenshot(call);
+      case "verify_preview":
+        return await this.execVerifyPreview(call);
       case "operate_ui":
         return await this.execOperateUi(call);
       case "read_browser_dom":
@@ -1163,6 +2314,8 @@ export class ChatAgent {
         return await this.execQueryLedger(call);
       case "tool_search":
         return await this.execToolSearch(call);
+      case "discover_capabilities":
+        return await this.execDiscoverCapabilities(call);
       case "context_meter":
         return await this.execContextMeter();
       case "todo_write":
@@ -1212,6 +2365,143 @@ export class ChatAgent {
     return '已截屏（' + (region === 'browser' ? '内嵌浏览器' : '整窗') + '，' + shot.width + '×' + shot.height + '）。图片将随下一条消息附上——看图判断效果，发现问题直接改。';
   }
 
+  /**
+   * 服务端无头浏览器截图（render_screenshot）：不依赖桌面客户端。
+   * 截图落盘工作区 renders/，有视觉能力时图片随下一条消息入上下文直接看图验收。
+   */
+  private async execRenderScreenshot(call: ToolCall): Promise<string> {
+    const { ports } = this.opts;
+    if (!ports.render) return '当前环境未接入服务端截图口（render_screenshot 不可用）';
+    const args = (call.arguments ?? {}) as Record<string, unknown>;
+    const url = typeof args.url === 'string' ? args.url.trim() : '';
+    const file = typeof args.file === 'string' ? args.file.trim() : '';
+    if (!url && !file) return 'render_screenshot 需要 url 或 file 至少一个：已起服务给 url，工作区 HTML 给 file。';
+    const rawLabel = typeof args.label === 'string' ? args.label.trim() : '';
+    const label = rawLabel.replace(/[^A-Za-z0-9_\-\u4e00-\u9fa5]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    const width = typeof args.width === 'number' && Number.isFinite(args.width) ? args.width : undefined;
+    const height = typeof args.height === 'number' && Number.isFinite(args.height) ? args.height : undefined;
+    const waitMs = typeof args.waitMs === 'number' && Number.isFinite(args.waitMs) ? args.waitMs : undefined;
+    const format = args.format === 'png' ? 'png' : 'jpeg';
+    try {
+      const shot = await ports.render.screenshot({
+        ...(url ? { url } : {}),
+        ...(file ? { file } : {}),
+        // 对话代码产物不在工作区文件系统里：把本轮产物一并交给截图口，file 指到产物时自动临时落盘
+        ...(file && this.lastCode?.files?.length
+          ? {
+              codeFiles: this.lastCode.files.map((item) => ({ path: item.path, content: item.content })),
+              ...(this.lastCode.entryFile ? { entryFile: this.lastCode.entryFile } : {}),
+            }
+          : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+        ...(waitMs !== undefined ? { waitMs } : {}),
+        format,
+        ...(label ? { label } : {}),
+      });
+      let visionOk = true;
+      if (ports.render.modelVision) {
+        try {
+          visionOk = await ports.render.modelVision();
+        } catch (error) {
+          visionOk = false;
+          this.journal.append('tool_result', 'render_screenshot 视觉能力判定失败：' + (error instanceof Error ? error.message : String(error)), { tool: 'render_screenshot' });
+        }
+      }
+      if (visionOk && shot.dataUrl) {
+        const mimeType = shot.dataUrl.startsWith('data:image/png') ? 'image/png' : 'image/jpeg';
+        this.pendingVisionImages.push({ mimeType, dataUrl: shot.dataUrl });
+      }
+      // 无视觉模型也记一次自检，避免 VISION-GATE 反复要求截图却永远无法看图
+      this.visionCheckedThisTurn = true;
+      ports.postUI('status', '服务端截图完成（' + shot.width + '×' + shot.height + '，' + shot.path + '）' + (visionOk ? '，进入看图自检' : '，当前模型无视觉能力'), {
+        tool: 'render_screenshot',
+        ok: true,
+        path: shot.path,
+      });
+      const errors = shot.consoleErrors ?? [];
+      const lines = [
+        '已用服务端无头浏览器截图（' + shot.width + '×' + shot.height + '），保存到 ' + shot.path + '。',
+        visionOk
+          ? '图片随下一条消息附上：直接看图对比验收，发现构图/光色/版式问题就改，再截一轮。'
+          : '当前模型不支持图片输入，截图未附入上下文；只能依据 console 报错与页面结构判断。',
+        shot.title ? '页面标题：' + shot.title : '',
+        errors.length
+          ? 'console 报错（' + errors.length + ' 条）：\n- ' + errors.slice(0, 6).join('\n- ')
+          : 'console 报错：无',
+      ].filter(Boolean);
+      return lines.join('\n');
+    } catch (error) {
+      return this.trackFailure('render_screenshot', '网页截图失败：' + (error instanceof Error ? error.message : String(error)));
+    }
+  }
+
+  /**
+   * 页面行为验证（verify_preview）：无头 Chrome 顺序执行点击/输入/断言步骤，
+   * 回传每步 pass/fail 与 console 报错，作为「功能可用：…」验收项的实测证据。
+   */
+  private async execVerifyPreview(call: ToolCall): Promise<string> {
+    const { ports } = this.opts;
+    if (!ports.render?.verifyPreview) return '当前环境未接入页面行为验证口（verify_preview 不可用）';
+    const args = (call.arguments ?? {}) as Partial<VerifyPreviewArgs>;
+    const url = typeof args.url === 'string' ? args.url.trim() : '';
+    const file = typeof args.file === 'string' ? args.file.trim() : '';
+    if (!url && !file) return 'verify_preview 需要 url 或 file 至少一个：已起服务给 url，工作区/对话产物 HTML 给 file。';
+    const rawSteps = Array.isArray(args.steps) ? args.steps : [];
+    if (!rawSteps.length) return 'verify_preview 至少需要一步 steps，例如 [{action:"click", text:"添加"},{action:"assertText", expected:"买牛奶"}]。';
+    const width = typeof args.width === 'number' && Number.isFinite(args.width) ? args.width : undefined;
+    const height = typeof args.height === 'number' && Number.isFinite(args.height) ? args.height : undefined;
+    const waitMs = typeof args.waitMs === 'number' && Number.isFinite(args.waitMs) ? args.waitMs : undefined;
+    const steps = rawSteps
+      .filter((item) => item && typeof item === 'object' && typeof item.action === 'string')
+      .slice(0, 30)
+      .map((item) => ({
+        action: item.action,
+        ...(typeof item.selector === 'string' ? { selector: item.selector } : {}),
+        ...(typeof item.text === 'string' ? { text: item.text } : {}),
+        ...(typeof item.value === 'string' ? { value: item.value } : {}),
+        ...(typeof item.expected === 'string' ? { expected: item.expected } : {}),
+        ...(typeof item.waitMs === 'number' && Number.isFinite(item.waitMs) ? { waitMs: item.waitMs } : {}),
+        ...(typeof item.timeoutMs === 'number' && Number.isFinite(item.timeoutMs) ? { timeoutMs: item.timeoutMs } : {}),
+        ...(typeof item.label === 'string' ? { label: item.label.slice(0, 60) } : {}),
+      }));
+    if (!steps.length) return 'verify_preview 的 steps 里没有合法动作（action 必填）。';
+    try {
+      const result = await ports.render.verifyPreview({
+        ...(url ? { url } : {}),
+        ...(file ? { file } : {}),
+        ...(file && this.lastCode?.files?.length
+          ? {
+              codeFiles: this.lastCode.files.map((item) => ({ path: item.path, content: item.content })),
+              ...(this.lastCode.entryFile ? { entryFile: this.lastCode.entryFile } : {}),
+            }
+          : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+        ...(waitMs !== undefined ? { waitMs } : {}),
+        steps,
+      });
+      ports.postUI('status', '页面行为验证' + (result.passed ? '通过' : '未通过') + '（' + result.passedCount + '/' + result.total + ' 步）', {
+        tool: 'verify_preview',
+        ok: result.passed,
+      });
+      const lines = [
+        'verify_preview 结果：' + (result.passed ? '通过' : '未通过') + '（' + result.passedCount + '/' + result.total + ' 步通过）' + (result.title ? '，页面标题：' + result.title : ''),
+        ...result.steps.map((step) => {
+          const name = step.label || step.action;
+          return (step.ok ? '✓ ' : '✗ ') + (step.index + 1) + '. ' + name + ' —— ' + step.detail;
+        }),
+        result.consoleErrors.length
+          ? 'console 报错（' + result.consoleErrors.length + ' 条，也会导致整体未通过）：\n- ' + result.consoleErrors.slice(0, 6).join('\n- ')
+          : 'console 报错：无',
+        result.passed ? '以上每步是本轮实测证据，可直接据此自检汇报。' : '有步骤未通过：按 ✗ 的详情修代码/补元素后再跑一遍，直到通过或如实说明卡点。',
+      ];
+      return lines.join('\n');
+    } catch (error) {
+      return this.trackFailure('verify_preview', '页面行为验证失败：' + (error instanceof Error ? error.message : String(error)));
+    }
+  }
+
   private async execOperateUi(call: ToolCall): Promise<string> {
     const { ports } = this.opts;
     if (!ports.vision) return '当前环境未接入视觉口（桌面客户端内才可用）';
@@ -1247,7 +2537,7 @@ export class ChatAgent {
       return (
         '整桌截图已拿到，但当前模型（' +
         this.opts.model +
-        '）不支持图片输入，图片没有进上下文。请在模型连接里选「OpenAI 兼容 / Anthropic 兼容」且能收图片的对话模型（图片/视频生成端点不能用于对话），切换后重新截一张。'
+        '）不支持图片输入，图片没有进上下文。请在模型连接里选「OpenAI 兼容 / Anthropic 兼容」且能收图片的对话模型（图片/视频生成端点不能用于对话），切换后重新截一张。若这个模型其实能收图，是登记处没写：设置 → 模型连接 → 输入素材能力，把图片上限调到 ≥1 即可。'
       );
     }
     this.pendingVisionImages.push({ mimeType: 'image/png', dataUrl: shot.dataUrl });
@@ -1488,6 +2778,39 @@ export class ChatAgent {
       .join("\n");
   }
 
+  /** 部署/编程会话锁定项目目录后，模型给的相对路径优先按项目根解析。
+   *  这样 `node --check src/world.js`、`write_file("server.js")` 不会再落到工作区根。 */
+  private resolveProjectPath(path?: string): string | undefined {
+    const dir = this.codingSession?.repoPath?.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!dir || !path) return path;
+    const normalized = String(path).replace(/\\/g, "/");
+    if (/^[A-Za-z]:\//.test(normalized) || normalized.startsWith("/")) return path;
+    if (normalized === dir || normalized.startsWith(dir + "/")) return path;
+    return dir + "/" + normalized.replace(/^\.\//, "");
+  }
+
+  /** 本机部署成功后，把编程会话的工作目录锁到交付目录，后续命令默认在此执行 */
+  private activateProjectDir(dir: string): void {
+    if (!dir) return;
+    const now = Date.now();
+    if (!this.codingSession) {
+      this.codingSession = {
+        repoPath: dir,
+        goal: "本机部署产物",
+        startedAt: now,
+        updatedAt: now,
+        files: [],
+        turns: 1,
+      };
+    } else {
+      this.codingSession.repoPath = dir;
+      this.codingSession.updatedAt = now;
+      this.codingSession.verifyCommand = undefined;
+      this.codingSession.lastVerify = undefined;
+    }
+    this.journal.append("budget", `部署后锁定工作目录：${dir}`);
+  }
+
   /** READ-PROG：读当前产物全文——产物住在对话内存（含老板在代码页签的手改），改之前先取，别去磁盘找 */
   private execReadCurrentProgram(call: ToolCall): string {
     if (!this.lastCode || this.lastCode.files.length === 0) {
@@ -1511,6 +2834,36 @@ export class ChatAgent {
   }
 
   /** 预览：沙箱 iframe 文档 → 预览卡 */
+  /** 发布插件：把最近一次 write_code 产物交给宿主安装到插件台（老板一句「做个 XX 插件」即可闭环） */
+  private async execPublishPlugin(call: ToolCall): Promise<string> {
+    if (!this.lastCode || !this.lastCode.files.length) {
+      return this.trackFailure("publish_plugin", "还没有代码产物：先用 write_code 写出可运行的单文件 HTML 应用，再调用 publish_plugin。");
+    }
+    const hasHtml = this.lastCode.files.some((f) => /\.html?$/i.test(f.path));
+    if (!hasHtml) {
+      return this.trackFailure("publish_plugin", "当前产物没有 HTML 入口，不能作为沙盒插件发布：请先 write_code 写出 index.html。");
+    }
+    const args = call.arguments as unknown as PublishPluginArgs;
+    const name = String(args?.name ?? "").trim();
+    if (!name) return this.trackFailure("publish_plugin", "publish_plugin 需要 name（插件名称）。");
+    const publish = this.opts.ports.publishPlugin;
+    if (!publish) return this.trackFailure("publish_plugin", "当前宿主不支持发布插件（publishPlugin 口未接通）。");
+    this.opts.ports.postUI("status", `发布插件：${name}`, { tool: "publish_plugin", target: name, ok: true });
+    try {
+      const res = await publish({ name, description: args.description, artifact: this.lastCode });
+      this.journal.append("tool_result", `发布插件：${name} v${res.version}`, { tool: "publish_plugin" });
+      this.opts.ports.postUI("status", `插件已安装到插件台：${name} v${res.version}`, {
+        tool: "publish_plugin",
+        target: name,
+        ok: true,
+        detail: res.packageKey,
+      });
+      return `插件已发布并安装到插件台：${name} v${res.version}（packageKey=${res.packageKey}，入口=${res.entryPath}）。老板现在可以在插件台看到并直接打开「${name}」。`;
+    } catch (e) {
+      return this.trackFailure("publish_plugin", `插件发布失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   private execPreviewCode(call: ToolCall): string {
     if (!this.lastCode) return "还没有代码产物：先 write_code 再预览。";
     if (!isPreviewable(this.lastCode)) {
@@ -1523,10 +2876,11 @@ export class ChatAgent {
     this.opts.ports.postUI("preview-card", `预览：${preview.title}`, { preview, files });
     this.opts.ports.postUI("status", `预览了 ${preview.title}`, { tool: "preview_code", target: preview.title, ok: true });
     // VISION-GATE 预览即验收：有截屏通道就自己看图，禁止把「效果如何」抛回给老板
-    if (this.opts.ports.vision) this.turnPreviewedUi = true;
-    const visionNote = this.opts.ports.vision
-      ? '接着立刻 inspect_screen 截一张自己看图验收：版式、文案、交互是否符合老板要求。看着不对直接改，改完再截，循环到对为止。严禁问老板「效果如何」、「要不要调整」——看图验收是你自己的活，看完把结论如实汇报。'
-      : '当前环境没有截屏通道：告诉老板预览已展示，请他直接看效果并反馈。'
+    if (this.opts.ports.vision || this.opts.ports.render) this.turnPreviewedUi = true;
+    const shotTool = this.opts.ports.vision ? 'inspect_screen' : (this.opts.ports.render ? 'render_screenshot' : '');
+    const visionNote = shotTool
+      ? '接着立刻用 ' + shotTool + ' 截一张自己看图验收（render_screenshot 可在起服务后给 url，或直接给对话代码产物 / 工作区 HTML 的 file，如 file: "' + (this.lastCode.entryFile || this.lastCode.files[0]?.path || 'index.html') + '"）：版式、文案、交互是否符合老板要求。看着不对直接改，改完再截，循环到对为止。严禁问老板「效果如何」、「要不要调整」——看图验收是你自己的活，看完把结论如实汇报。'
+      : '当前环境没有截屏通道：告诉老板预览已展示，请他直接看效果并反馈。';
     return '预览已展示给老板（' + preview.title + '）。' + visionNote;
   }
 
@@ -1539,25 +2893,30 @@ export class ChatAgent {
     }
     const args = call.arguments as unknown as DeployProgramArgs;
     const res = await ports.deployProgram(this.lastCode, args.name);
-    this.journal.append("tool_result", `deploy_program：${this.lastCode.files.length} 个文件 → 本机工作区 ${res.dir}`);
+    // 部署成功即锁定项目目录：后续 run_command / start_service / 相对文件读写都默认落在这里，
+    // 不再让模型部署完再 list_dir 找文件。
+    this.activateProjectDir(res.dir);
+    const deployPath = res.path || res.dir;
+    this.journal.append("tool_result", `deploy_program：${this.lastCode.files.length} 个文件 → 本机工作区 ${deployPath}`);
     // 交付卡：落盘凭据以卡片形式进对话流，老板能直接看到位置与下一步
-    this.opts.ports.postUI("status", `已部署到本机工作区 ${res.dir}（${res.fileCount} 个文件）`, {
+    this.opts.ports.postUI("status", `已部署到本机 ${deployPath}（${res.fileCount} 个文件）`, {
       tool: "deploy_program",
-      target: res.dir,
+      target: deployPath,
       ok: true,
     });
     const entry = this.lastCode.entryFile ?? this.lastCode.files[0]?.path ?? "";
-    this.opts.ports.postUI("delivery-card", `已部署到本机工作区 ${res.dir}（${res.fileCount} 个文件）`, {
+    this.opts.ports.postUI("delivery-card", `已部署到本机 ${deployPath}（${res.fileCount} 个文件）`, {
       tool: "deploy_program",
       delivery: {
         mode: "deploy",
         dir: res.dir,
         fileCount: res.fileCount,
         entryFile: entry,
+        ...(res.path ? { path: res.path } : {}),
       },
     });
     const staticHint = /\.html?$/i.test(entry)
-      ? "纯静态 HTML 可跳过依赖安装：先 write_file 把 server.js（node 内置 http 模块静态服务器）写进该目录，再 start_service \"node server.js\"（cwd 传该目录）。别依赖 python——本机 python 常是商店假身。"
+      ? "纯静态 HTML 可跳过依赖安装：先 write_file 把 server.js（node 内置 http 模块静态服务器）写进项目目录，再 start_service \"node server.js\"。别依赖 python——本机 python 常是商店假身。"
       : "";
     // 交付件随部署落盘（delivery.ts 接线）：manifest.json + DELIVERY.md 写进部署目录；失败静默不打断主流程
     let manifestNote = "";
@@ -1570,8 +2929,9 @@ export class ChatAgent {
       } catch { /* 交付件附属：写失败不打断部署 */ }
     }
     return [
-      `已落到本机工作区：${res.dir}（${res.fileCount} 个文件）。${manifestNote}`,
-      "下一步：1) 需要依赖就 run_command 安装（cwd 传该目录）；2) start_service 启动（cwd 同）；3) browse_page 探活返回的地址确认能访问，再把地址告诉老板。",
+      `已落到本机：${deployPath}（${res.fileCount} 个文件）。${manifestNote}`,
+      `工作目录已锁定为 ${deployPath}：后续 run_command / start_service 不传 cwd 就默认在这里执行，相对路径直接按项目根解析；文件清单以本次部署为准，不要再 list_dir 找源码。`,
+      `下一步：1) 需要依赖就 run_command 安装；2) start_service 启动；3) browse_page 探活返回的地址确认能访问，再把地址告诉老板。`,
       staticHint,
     ].filter(Boolean).join("\n");
   }
@@ -1593,6 +2953,87 @@ export class ChatAgent {
     // 对话侧↔画布侧产物移交，协作台账记一笔
     this.collab.record("boundary_yield", "canvas", `${args.modality} 产物移交：${result.outputSummary.slice(0, 80)}`);
     return `生成完成：${result.outputSummary}${result.assetUrl ? `（产物：${result.assetUrl}）` : ""}`;
+  }
+
+  /** 软件适配器：list 看本机真实可用的软件；call 走注册表校验后执行，不开放任意命令 */
+  private async execAppBridge(call: ToolCall): Promise<string> {
+    const action = String(call.arguments["action"] ?? "").trim();
+    if (action === "list") {
+      const adapters = await listAppAdapters();
+      if (!adapters.length) {
+        return "当前还没有安装任何软件适配器。可把适配器放到工作目录 adapters/<id>/（manifest + 入口脚本）后再试。";
+      }
+      const lines = adapters.map((adapter) => {
+        const head =
+          "- " +
+          adapter.name +
+          "（" +
+          adapter.id +
+          "）：" +
+          (adapter.status === "available"
+            ? "可用"
+            : "不可用" + (adapter.unavailableReason ? "（" + adapter.unavailableReason + "）" : ""));
+        const tools = adapter.tools.map((tool) => {
+          const properties =
+            tool.inputSchema && typeof tool.inputSchema === "object"
+              ? (tool.inputSchema.properties as Record<string, Record<string, unknown>> | undefined)
+              : undefined;
+          const requiredRaw = tool.inputSchema?.required;
+          const required = Array.isArray(requiredRaw)
+            ? new Set(requiredRaw.map(String))
+            : new Set<string>();
+          const params = properties
+            ? Object.entries(properties)
+                .map(([key, value]) => key + (required.has(key) ? "*" : "") + ":" + String(value.type ?? "any"))
+                .join(", ")
+            : "";
+          return "  · " + tool.name + (params ? "(" + params + ")" : "()") + " — " + tool.description;
+        });
+        return head + "\n" + tools.join("\n");
+      });
+      this.opts.ports.postUI("status", "软件适配器：" + adapters.length + " 个", {
+        tool: "app_bridge",
+        ok: true,
+      });
+      return "软件适配器清单（* 为必填参数）：\n" + lines.join("\n");
+    }
+    if (action !== "call") {
+      return "app_bridge 的 action 只支持 list / call。先 list 查看可用软件与工具。";
+    }
+    const adapter = String(call.arguments["adapter"] ?? "").trim();
+    const tool = String(call.arguments["tool"] ?? "").trim();
+    if (!adapter || !tool) return "app_bridge call 需要 adapter 和 tool（先 list 拿准确 id/name）。";
+    const rawArgs = call.arguments["args"];
+    const args =
+      rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+        ? (rawArgs as Record<string, unknown>)
+        : {};
+    const result = await callAppAdapterTool({
+      adapter,
+      tool,
+      args,
+      conversationId: this.opts.conversationId,
+    });
+    this.opts.ports.postUI(
+      "status",
+      result.ok
+        ? "软件调用：" + adapter + "." + tool
+        : "软件调用失败：" + adapter + "." + tool,
+      {
+        tool: "app_bridge",
+        target: adapter + "." + tool,
+        ok: result.ok,
+        detail: result.ok ? result.result?.slice(0, 160) : result.error?.slice(0, 240),
+        artifacts: result.artifacts,
+      },
+    );
+    if (!result.ok) {
+      return "软件调用失败：" + (result.error || "未知错误") + "。先 app_bridge list 确认软件可用与参数 schema。";
+    }
+    const artifactLines = result.artifacts.length
+      ? "\n产物：\n" + result.artifacts.map((item) => "- " + item.name + "：" + item.path).join("\n")
+      : "";
+    return (result.result || "已完成") + artifactLines;
   }
 
   /** 反问：挂起等老板（对话型里依然是最强的信息获取手段） */
@@ -1642,14 +3083,15 @@ export class ChatAgent {
     const { ports } = this.opts;
     if (!ports.fs) return "当前环境未接入文件系统。";
     const args = call.arguments as unknown as ReadFileArgs;
-    const win = await ports.fs.readFile(args.path, { offset: args.offset, limit: args.limit });
-    this.readPaths.add(args.path);
-    const ref = this.evidence.add("file", args.path, win.content);
-    ports.postUI("status", `读取了文件 ${args.path}`, { tool: "read_file", target: args.path, ok: true });
+    const target = this.resolveProjectPath(args.path) ?? args.path;
+    const win = await ports.fs.readFile(target, { offset: args.offset, limit: args.limit });
+    this.readPaths.add(target);
+    const ref = this.evidence.add("file", target, win.content);
+    ports.postUI("status", `读取了文件 ${target}`, { tool: "read_file", target, ok: true });
     const marker = win.truncated
       ? `\n【文件共 ${win.totalLines ?? "?"} 行，当前为窗口片段；需要其余部分用 read_file 带 offset/limit 继续读】`
       : "";
-    return `文件 ${args.path} 内容（已入账 ${ref}）：\n${win.content}${marker}`;
+    return `文件 ${target} 内容（已入账 ${ref}）：\n${win.content}${marker}`;
   }
 
   /** 列目录：了解项目结构 */
@@ -1657,11 +3099,14 @@ export class ChatAgent {
     const { ports } = this.opts;
     if (!ports.fs) return "当前环境未接入文件系统。";
     const args = call.arguments as unknown as ListDirArgs;
-    const entries = await ports.fs.listDir(args.path);
-    ports.postUI("status", `列了目录 ${args.path}`, { tool: "list_dir", target: args.path, ok: true });
-    if (entries.length === 0) return `目录 ${args.path} 为空。`;
+    const target = args.path
+      ? (this.resolveProjectPath(args.path) ?? args.path)
+      : (this.codingSession?.repoPath || ".");
+    const entries = await ports.fs.listDir(target);
+    ports.postUI("status", `列了目录 ${target}`, { tool: "list_dir", target, ok: true });
+    if (entries.length === 0) return `目录 ${target} 为空。`;
     const lines = entries.map((e) => (e.isDir ? `${e.path}/` : `${e.path}${e.size != null ? ` (${e.size}B)` : ""}`));
-    return `目录 ${args.path}：\n${lines.join("\n")}`;
+    return `目录 ${target}：\n${lines.join("\n")}`;
   }
 
   /** 内容搜索：正则逐行，命中带 文件:行号，供精准定位后再 read_file */
@@ -1720,25 +3165,27 @@ export class ChatAgent {
     if (!args.path || typeof args.content !== "string") {
       return "write_file 需要 path 与完整 content（禁止截断）。";
     }
+    // 部署/编程会话锁了项目目录时，相对路径按项目根落盘，避免 server.js 写到工作区根
+    const target = this.resolveProjectPath(args.path) ?? args.path;
     // 读后写铁律（学 DSH）：覆盖已存在文件前必须本会话先 read_file 看过内容，防全量重写误伤
     let fileExists = false;
     try {
-      await ports.fs.readFile(args.path, { limit: 1 });
+      await ports.fs.readFile(target, { limit: 1 });
       fileExists = true;
     } catch {
       fileExists = false;
     }
-    if (fileExists && !this.readPaths.has(args.path)) {
+    if (fileExists && !this.readPaths.has(target)) {
       return this.trackFailure(
         "write_file",
-        `文件 ${args.path} 已存在：覆盖已存在文件前必须先 read_file 看清现有内容再写完整新内容；只想小改就用 edit_file 增量编辑。`,
+        `文件 ${target} 已存在：覆盖已存在文件前必须先 read_file 看清现有内容再写完整新内容；只想小改就用 edit_file 增量编辑。`,
       );
     }
-    await ports.fs.writeFile(args.path, args.content);
+    await ports.fs.writeFile(target, args.content);
     // 读回校验：写完立刻回读头部核对，落盘异常当场暴露（防假写入）
     let verifyNote = "";
     try {
-      const back = await ports.fs.readFile(args.path, { offset: 1, limit: 3 });
+      const back = await ports.fs.readFile(target, { offset: 1, limit: 3 });
       const head = args.content.slice(0, 40).trim();
       if (head && !back.content.includes(head)) {
         verifyNote = "⚠ 读回内容与写入头部不一致，请用 read_file 复核该文件。";
@@ -1746,16 +3193,17 @@ export class ChatAgent {
     } catch {
       verifyNote = "⚠ 读回校验失败（文件可能未落盘），请用 read_file 确认。";
     }
-    this.turnChangedFiles.add(args.path);
-    if (CODE_FILE_RE.test(args.path)) {
-      this.dirtyCodeFiles.add(args.path);
+    this.turnChangedFiles.add(target);
+    this.noteCodingFile(target);
+    await this.ensureCodingRepoForPath(target);
+    if (CODE_FILE_RE.test(target)) {
+      this.dirtyCodeFiles.add(target);
       this.lastVerifyResult = null; // 新改动让既有验证结论失效
     }
     this.turnHadArtifact = true;
-    this.opts.ports.postUI("status", `已写入文件：${args.path}`, { tool: "write_file", target: args.path, ok: !verifyNote });
-    const lintNote = await this.autoTypeCheck(args.path);
-    const hookNote = await this.runPostToolHooks(call);
-    return `文件 ${args.path} 已写入（${args.content.length} 字符）` + (verifyNote ? "。" + verifyNote : "。向老板说明改了什么。") + lintNote + hookNote;
+    this.opts.ports.postUI("status", `已写入文件：${target}`, { tool: "write_file", target, ok: !verifyNote });
+    const lintNote = await this.autoTypeCheck(target);
+    return `文件 ${target} 已写入（${args.content.length} 字符）` + (verifyNote ? "。" + verifyNote : "。向老板说明改了什么。") + lintNote;
   }
 
   /** 组包交付（三期 delivery.ts 接线）：最近代码产物 → deliveries/<name>/（文件树+manifest.json+DELIVERY.md） */
@@ -1881,6 +3329,110 @@ export class ChatAgent {
     );
   }
 
+  /** 协作板：定向留言 / 产物交接 / 升级老板 / 收件箱读取（跨 Agent 协作通信） */
+  private execCollabBoard(call: ToolCall): string {
+    const args = call.arguments as unknown as {
+      action?: unknown;
+      kind?: unknown;
+      to?: unknown;
+      from?: unknown;
+      text?: unknown;
+      artifactRef?: unknown;
+      unreadOnly?: unknown;
+      ack?: unknown;
+      limit?: unknown;
+    };
+    const action = String(args?.action ?? "view").trim().toLowerCase();
+    const roleIds = ["coordinator", "researcher", "coder", "reviewer"] as const;
+    const addressIds = [...roleIds, "boss", "all"] as const;
+    const cleanRole = (value: unknown): (typeof roleIds)[number] =>
+      roleIds.includes(String(value ?? "") as (typeof roleIds)[number])
+        ? (String(value) as (typeof roleIds)[number])
+        : "coordinator";
+    const cleanAddress = (value: unknown, fallback: (typeof addressIds)[number]): (typeof addressIds)[number] =>
+      addressIds.includes(String(value ?? "") as (typeof addressIds)[number])
+        ? (String(value) as (typeof addressIds)[number])
+        : fallback;
+    const limit = Math.min(20, Math.max(1, Math.trunc(Number(args?.limit) || 8)));
+
+    if (action === "post") {
+      const kindRaw = String(args?.kind ?? "note").trim().toLowerCase();
+      const kind = kindRaw === "handoff" || kindRaw === "escalation" ? kindRaw : "note";
+      const text = typeof args?.text === "string" ? args.text.trim() : "";
+      if (!text) return "collab_board post 需要 text：写清留言、交接说明或升级原因。";
+      const from = cleanRole(args?.from);
+      const to = cleanAddress(args?.to, kind === "escalation" ? "boss" : "coordinator");
+      const artifactRef = typeof args?.artifactRef === "string" ? args.artifactRef.trim() : undefined;
+      try {
+        const id = this.orgBoard.post({ from, to, kind, text, artifactRef });
+        this.persistBoard();
+        this.journal.append("tool_result", `collab_board ${kind} ${from}→${to}`, {
+          tool: "collab_board",
+          messageId: id,
+        });
+        this.opts.ports.postUI("status", `协作板已记录 ${kind}（${from}→${to}）`, {
+          tool: "collab_board",
+          ok: true,
+        });
+        return `协作板已记录（${id}）：${from} → ${to}［${kind}］${text.slice(0, 160)}${artifactRef ? `（产物：${artifactRef}）` : ""}\n\n【协作板最近记录】\n${this.orgBoard.view(6)}`;
+      } catch (error) {
+        return `协作板写入失败：${error instanceof Error ? error.message : String(error)}`;
+      }
+    }
+
+    if (action === "read") {
+      const address = cleanAddress(args?.to, "coordinator");
+      const unreadOnly = args?.unreadOnly !== false;
+      const ack = args?.ack === true;
+      const messages = this.orgBoard.inbox(address, { unreadOnly, ack, limit });
+      if (ack && messages.length) this.persistBoard();
+      this.journal.append("tool_result", `collab_board read ${address}（${messages.length} 条）`, {
+        tool: "collab_board",
+      });
+      if (!messages.length) {
+        return `协作板收件箱（${address}）没有${unreadOnly ? "未读" : ""}消息。`;
+      }
+      const lines = messages.map((message) => {
+        const from = message.from;
+        const to = message.to ?? "coordinator";
+        const ref = message.artifactRef ? `（产物：${message.artifactRef}）` : "";
+        const read = ack ? "；已标记已读" : "";
+        return `- [${message.kind}] ${from} → ${to}：${message.text}${ref}${read}`;
+      });
+      return `协作板收件箱（${address}）${unreadOnly ? "未读" : "全部"} ${messages.length} 条：\n${lines.join("\n")}`;
+    }
+
+    const board = this.orgBoard.view(limit);
+    return board ? `【协作板最近 ${limit} 条】\n${board}` : "协作板还是空的：派发子 Agent 或用 collab_board action=post 写第一条交接/升级记录。";
+  }
+
+  /**
+   * 统一能力发现（Capability Discovery）：检索工作区可见的 Skill/Agent/Workflow/App/Plugin 等。
+   * 与 tool_search 的分工：tool_search 查“模型这一轮能调用的工具”，这里查“工作区装了什么能力”。
+   */
+  private async execDiscoverCapabilities(call: ToolCall): Promise<string> {
+    const args = call.arguments as unknown as { query?: unknown; kinds?: unknown; limit?: unknown };
+    const query = typeof args?.query === "string" ? args.query.trim() : "";
+    const kinds = Array.isArray(args?.kinds)
+      ? args.kinds.map((k) => String(k).trim()).filter(Boolean).slice(0, 8)
+      : undefined;
+    const limit = Math.min(10, Math.max(1, Math.trunc(Number(args?.limit) || 8)));
+    if (!this.opts.ports.discoverCapabilities) {
+      return "当前宿主未接入统一能力注册表，discover_capabilities 不可用。";
+    }
+    try {
+      const text = await this.opts.ports.discoverCapabilities({ query, kinds, limit });
+      this.journal.append("tool_result", `discover_capabilities「${query || "浏览"}」`, {
+        query,
+        kinds: kinds ?? [],
+      });
+      return text || "能力发现没有返回结果。";
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return `能力发现失败：${message}。可以换关键词重试，或检查能力注册表是否可用。`;
+    }
+  }
+
   /** 上下文自省（P1-5）：模型自己查用量，别等系统硬截断 */
   private async execContextMeter(): Promise<string> {
     const ctx = this.measureContext();
@@ -1913,6 +3465,7 @@ export class ChatAgent {
     }
     this.readPaths.delete(from);
     this.turnChangedFiles.add(to);
+    this.noteCodingFile(to);
     this.opts.ports.postUI("status", `已移动 ${from} → ${to}`, { tool: "move_file", ok: true });
     this.journal.append("tool_result", `move_file ${from} → ${to}`, { tool: "move_file" });
     return `已移动：${from} → ${to}。后续引用/导入路径要同步改，别留下指向旧路径的引用。`;
@@ -1958,17 +3511,18 @@ export class ChatAgent {
       tasks?: unknown;
       maxSteps?: unknown;
       canWrite?: unknown;
+      writeScopes?: unknown;
       role?: unknown;
     };
     const task = String(args?.task ?? "").trim();
     const rawTasks = Array.isArray(args?.tasks)
       ? args.tasks.map((t) => String(t ?? "").trim()).filter(Boolean)
       : [];
-    const depth = ports.subagent?.maxDepth ?? 1;
-    if (depth <= 0) return "当前宿主不允许再派子 Agent。";
-    const wantWrite = args?.canWrite === true;
-    if (wantWrite && ports.subagent?.write !== true) {
-      return "宿主没开子 Agent 写权限：这一批只能做只读调研。要改文件请回主线程自己改（read-before-write 与验证闸门都在主线程）。";
+    const maxDepth = ports.subagent?.maxDepth ?? 1;
+    const currentDepth = this.opts.subagentDepth ?? 0;
+    const remainingDepth = maxDepth - currentDepth;
+    if (!ports.subagent || remainingDepth <= 0) {
+      return `已达到子 Agent 最大嵌套深度（${maxDepth} 层），请直接在当前层完成任务，不要再向下派发。`;
     }
     if (!task && rawTasks.length === 0) return "dispatch_subagent 需要 task 或 tasks：一句话说清要它查什么。";
     const maxSteps = Math.min(20, Math.max(3, Math.trunc(Number(args?.maxSteps) || 12)));
@@ -1976,25 +3530,83 @@ export class ChatAgent {
     if (rawTasks.length > 3) {
       this.journal.append("tool_result", `dispatch_subagent 任务超上限，只跑前 3 个（给了 ${rawTasks.length} 个）`, { tool: "dispatch_subagent" });
     }
+    const requestedWrite = args?.canWrite === true;
+    if (requestedWrite && ports.subagent?.write !== true) {
+      return "宿主没开子 Agent 写权限：这一批只能做只读调研。要改文件请回主线程自己改（read-before-write 与验证闸门都在主线程）。";
+    }
+    // 角色（第 7.10 项）：显式 role 优先；写了 canWrite 但没指定角色按 coder 处理；
+    // 显式指定的角色是硬权限边界，只读角色不能靠 canWrite 绕过。
+    const explicitRole = typeof args?.role === "string" && args.role.trim().length > 0;
+    const role = explicitRole
+      ? resolveAgentRole(args?.role, tasks.join(" "))
+      : requestedWrite
+        ? resolveAgentRole("coder", tasks.join(" "))
+        : resolveAgentRole(undefined, tasks.join(" "));
+    const wantWrite = requestedWrite && role.writeByDefault;
+    if (requestedWrite && !role.writeByDefault) {
+      this.journal.append("tool_result", `${role.label}角色为只读，已拒绝写入权限并降级为只读任务`, {
+        tool: "dispatch_subagent",
+      });
+      this.opts.ports.postUI("status", `${role.label}角色禁止写文件，已按只读执行`, {
+        tool: "dispatch_subagent",
+        ok: false,
+      });
+    }
 
     const readonly = !wantWrite;
-    const parallel = tasks.length > 1 && readonly;
-    // 角色（第 7.10 项）：显式 role 优先，否则按任务措辞猜；只影响提示词与协作板，不放大权限
-    const role = resolveAgentRole(args?.role, tasks.join(" "));
-    const nodes = tasks.map((t) => this.orgBoard.assign(role.id, t));
+    const rawScopes = Array.isArray(args?.writeScopes) ? args.writeScopes : [];
+    const writeScopes = rawScopes.map((scope) =>
+      Array.isArray(scope) ? scope.map((p) => String(p ?? "").trim()).filter(Boolean) : [],
+    );
+    const scopedWritesReady =
+      wantWrite &&
+      writeScopes.length === tasks.length &&
+      writeScopes.every((scope) => scope.length > 0) &&
+      this.writeScopesDisjoint(writeScopes);
+    const parallel = tasks.length > 1 && (readonly || scopedWritesReady);
+    if (wantWrite && tasks.length > 1 && writeScopes.length > 0 && !scopedWritesReady) {
+      this.journal.append("tool_result", "子 Agent 写入范围缺失或重叠，已退回串行", { tool: "dispatch_subagent" });
+    }
+    let nodes: string[];
+    try {
+      nodes = tasks.map((t) =>
+        this.orgBoard.assign(role.id, t, {
+          depth: currentDepth + 1,
+          maxDepth,
+          maxChildren: 3,
+          maxConcurrent: 6,
+        }),
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.journal.append("tool_result", `dispatch_subagent 被生命周期限制拒绝：${message}`, { tool: "dispatch_subagent" });
+      return `子 Agent 派发被拒绝：${message}。请缩小并发/深度或直接在当前层完成。`;
+    }
+    this.persistBoard();
     const startedAt = Date.now();
     let results: Array<{ text: string; writes: string[]; steps: number }> = [];
     if (parallel) {
-      results = await Promise.all(tasks.map((t) => this.runSubagentTask(t, maxSteps, false, role)));
+      results = await Promise.all(
+        tasks.map((t, i) =>
+          this.runSubagentTask(t, maxSteps, !readonly, role, readonly ? undefined : writeScopes[i]),
+        ),
+      );
     } else {
       for (const t of tasks) results.push(await this.runSubagentTask(t, maxSteps, !readonly, role));
+    }
+    if (this.aborted) {
+      for (const nodeId of nodes) this.orgBoard.cancelCascade(nodeId, "父线程中止");
     }
     results.forEach((result, i) => {
       this.orgBoard.complete(nodes[i], result.text.split("\n")[0] ?? "", result.text.startsWith("子 Agent 执行失败"));
     });
+    this.persistBoard();
 
     const allWrites = [...new Set(results.flatMap((r) => r.writes))];
-    for (const p of allWrites) this.turnChangedFiles.add(p);
+    for (const p of allWrites) {
+      this.turnChangedFiles.add(p);
+      this.noteCodingFile(p);
+    }
     const steps = results.reduce((n, r) => n + r.steps, 0);
     this.journal.append(
       "tool_result",
@@ -2017,6 +3629,7 @@ export class ChatAgent {
     maxSteps: number,
     canWrite: boolean,
     role: ReturnType<typeof resolveAgentRole>,
+    writeScope?: string[],
   ): Promise<{ text: string; writes: string[]; steps: number }> {
     const { ports, config } = this.opts;
     const captured: string[] = [];
@@ -2028,6 +3641,11 @@ export class ChatAgent {
           readFile: ports.fs.readFile.bind(ports.fs),
           writeFile: async (path: string, content: string) => {
             if (!canWrite) throw new Error("子 Agent 只读：要改文件请回到主线程用 edit_file。");
+            if (writeScope && !this.pathWithinWriteScope(path, writeScope)) {
+              throw new Error(
+                `子 Agent 写入越界：${path} 不在分配范围 ${writeScope.join("、")} 内。只改自己的范围，其他文件回主线程改。`,
+              );
+            }
             await ports.fs!.writeFile(path, content);
             if (!writes.includes(path)) writes.push(path);
           },
@@ -2036,6 +3654,9 @@ export class ChatAgent {
         }
       : undefined;
 
+    const currentDepth = this.opts.subagentDepth ?? 0;
+    const maxDepth = ports.subagent?.maxDepth ?? 1;
+    const canNest = Boolean(ports.subagent) && maxDepth > currentDepth + 1;
     const childPorts: ChatAgentPorts = {
       callLLM: ports.callLLM,
       postUI: (kind, content) => {
@@ -2043,17 +3664,22 @@ export class ChatAgent {
       },
       ...(childFs ? { fs: childFs } : {}),
       ...(ports.webSearch ? { webSearch: ports.webSearch } : {}),
+      ...(canNest && ports.subagent
+        ? { subagent: { maxDepth, write: ports.subagent.write === true && canWrite } }
+        : {}),
     };
 
     const child = new ChatAgent({
       model: this.opts.model,
       conversationId: this.opts.conversationId + ":sub-" + (this.subagentSeq += 1),
+      subagentDepth: currentDepth + 1,
       systemPrompt:
         "你是父线程派出的子 Agent。\n" +
         role.prompt +
         "\n" +
         (canWrite
-          ? "你可以小范围改文件（write_file）。只改任务明确要求的位置，每处改动前必须先 read_file 看清上下文，改完说明改了什么。\n"
+          ? "你可以小范围改文件（write_file）。只改任务明确要求的位置，每处改动前必须先 read_file 看清上下文，改完说明改了什么。\n" +
+            (writeScope ? `本次你的写入范围仅限：${writeScope.join("、")}；越界会被拒绝。\n` : "")
           : "你是只读角色：用文件工具把任务查清，然后只输出结论。\n") +
         "要求：1) 结论先写答案；2) 每条事实带 文件路径:行号；3) 没查到的直接说没查到，不要猜；4) 全文不超过 600 字。\n" +
         (canWrite ? "不能跑命令；需要执行的部分留给父线程。" : "你不能写文件、不能跑命令——需要动手的部分留给父线程。"),
@@ -2071,6 +3697,10 @@ export class ChatAgent {
       ports: childPorts,
     });
 
+    this.activeChildren.add(child);
+    const onParentAbort = () => child.stop();
+    this.turnAbort?.signal.addEventListener("abort", onParentAbort, { once: true });
+
     let outcome: Awaited<ReturnType<ChatAgent["reply"]>> | null = null;
     // 超时定时器必须收掉：否则子 Agent 一跑完，进程还要为一个 6 分钟的 timer 吊着不退
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -2087,14 +3717,20 @@ export class ChatAgent {
       return { text: `子 Agent 执行失败：${message}。可以直接在主线程里自己做。`, writes, steps: 0 };
     } finally {
       if (timer) clearTimeout(timer);
+      this.turnAbort?.signal.removeEventListener("abort", onParentAbort);
+      this.activeChildren.delete(child);
     }
     if (!outcome) {
+      child.stop(); // 超时的子 Agent 一并取消，不留孤儿请求
       this.journal.append("tool_result", "dispatch_subagent 超时（6 分钟）", { tool: "dispatch_subagent" });
       return {
         text: "子 Agent 超时未回（6 分钟）。别重派同一个任务：缩小范围，或直接自己用 grep_files / read_file 查。",
         writes,
         steps: 0,
       };
+    }
+    if (this.aborted) {
+      return { text: "子 Agent 已被父线程取消。", writes, steps: outcome.steps };
     }
 
     this.usedTokens += outcome.usedTokens;
@@ -2160,6 +3796,8 @@ export class ChatAgent {
     await ports.fs.writeFile(args.path, patch.content);
     this.readPaths.add(args.path);
     this.turnChangedFiles.add(args.path);
+    this.noteCodingFile(args.path);
+    await this.ensureCodingRepoForPath(args.path);
     if (CODE_FILE_RE.test(args.path)) {
       this.dirtyCodeFiles.add(args.path);
       this.lastVerifyResult = null;
@@ -2180,8 +3818,7 @@ export class ChatAgent {
       diff: { oldText: hunks.map((h) => h.oldText).join("\n……\n").slice(0, 1200), newText: hunks.map((h) => h.newText).join("\n……\n").slice(0, 1200) },
     });
     const lintNote = await this.autoTypeCheck(args.path);
-    const hookNote = await this.runPostToolHooks(call);
-    return `已修改 ${args.path}（${hunks.length} 处，共 ${oldChars} → ${newChars} 字符）。` + looseNote + lintNote + hookNote;
+    return `已修改 ${args.path}（${hunks.length} 处，共 ${oldChars} → ${newChars} 字符）。` + looseNote + lintNote;
   }
 
   /**
@@ -2307,6 +3944,7 @@ export class ChatAgent {
       }
       this.readPaths.add(w.path);
       this.turnChangedFiles.add(w.path);
+      this.noteCodingFile(w.path);
       if (CODE_FILE_RE.test(w.path)) {
         this.dirtyCodeFiles.add(w.path);
         this.lastVerifyResult = null;
@@ -2331,8 +3969,7 @@ export class ChatAgent {
     ports.postUI("status", `补丁已应用（${done.length} 个文件）`, { tool: "apply_patch", ok: true, detail: done.join("、") });
     const firstCode = writes.find((w) => CODE_FILE_RE.test(w.path));
     const lintNote = firstCode ? await this.autoTypeCheck(firstCode.path) : "";
-    const hookNote = await this.runPostToolHooks(call);
-    return `apply_patch 已应用：${done.join("；")}。` + lintNote + hookNote;
+    return `apply_patch 已应用：${done.join("；")}。` + lintNote;
   }
 
   /**
@@ -2608,7 +4245,7 @@ export class ChatAgent {
         toolCalls: resp.toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments })),
       });
       for (const c of resp.toolCalls) {
-        const r = await this.dispatchTool(c).catch((e: unknown) => "子任务工具失败：" + (e instanceof Error ? e.message : String(e)));
+        const r = await this.dispatchToolWithHooks(c).catch((e: unknown) => "子任务工具失败：" + (e instanceof Error ? e.message : String(e)));
         sub.push({ role: "tool", toolCallId: c.id, content: truncateToolResult(r, toolResultLimit(c.name, this.opts.config.maxToolResultChars)) });
       }
     }
@@ -2732,18 +4369,22 @@ export class ChatAgent {
   private async loadWorkspaceHooks(): Promise<void> {
     const { ports } = this.opts;
     if (this.hooksCache !== null) return;
+    // P1-9：包里声明的 hooks 与工作区 hooks.toml 合并；旧包没声明时为空，行为不变
+    const manifestRules = normalizeManifestHooks(ports.manifestHooks);
     if (!ports.fs) {
       this.hooksRaw = "";
-      this.hooksCache = [];
+      this.hooksCache = manifestRules;
       return;
     }
     try {
       const res = await ports.fs.readFile("hooks.toml");
       this.hooksRaw = res.content ?? "";
-      this.hooksCache = parseHooks(this.hooksRaw);
+      // 宿主已归一化过的 manifestHooks 直接合并；未归一的原始对象也容错解析
+      const rawManifest = (ports.manifestHooks as unknown) ?? [];
+      this.hooksCache = [...parseHooks(this.hooksRaw), ...normalizeManifestHooks(rawManifest)];
     } catch {
       this.hooksRaw = "";
-      this.hooksCache = [];
+      this.hooksCache = manifestRules;
     }
   }
 
@@ -2801,7 +4442,9 @@ export class ChatAgent {
     const { ports } = this.opts;
     if (!ports.command) return "";
     await this.loadWorkspaceHooks();
-    if ((!this.hooksCache || this.hooksCache.length === 0) && !this.activeSkillVerify) return "";
+    // 技能自带的 verify 只跟文件写入/修改工具走；hooks.toml 的 post 规则按规则里的 tool 匹配，任何工具都可命中。
+    const isWriteTool = call.name === "write_file" || call.name === "edit_file" || call.name === "apply_patch";
+    if ((!this.hooksCache || this.hooksCache.length === 0) && !(isWriteTool && this.activeSkillVerify)) return "";
     const argsJson = JSON.stringify(call.arguments ?? {});
     const pathArg = String(((call.arguments ?? {}) as Record<string, unknown>).path ?? "");
     const notes: string[] = [];
@@ -2832,7 +4475,7 @@ export class ChatAgent {
       }
     }
     // 技能验收钩子（差距五硬化）：当前技能 SKILL.md frontmatter 声明了 verify，写盘后系统强制跑
-    const sv = this.activeSkillVerify;
+    const sv = isWriteTool ? this.activeSkillVerify : null;
     if (sv) {
       let hit = true;
       if (sv.match) {
@@ -2969,11 +4612,112 @@ export class ChatAgent {
     }
   }
 
-  /** 受控命令：宿主负责分级闸门（sandbox.ts），这里只透传与回流信号 */
+  /** 关闭长驻代码会话：清掉本地句柄，失败不打扰主流程 */
+  private async closeCodeMode(): Promise<void> {
+    const session = this.codeModeSession;
+    this.codeModeSession = null;
+    if (!session || !this.opts.ports.command?.writeSession) return;
+    try {
+      await this.opts.ports.command.writeSession(session.id, "", { close: true });
+    } catch {
+      // 进程可能已经自己退出，收尾失败不打扰主流程
+    }
+  }
+
+  private parseCodeModeResult(output: string): { ok: boolean; output: string } | null {
+    const lines = output.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line.startsWith("{")) continue;
+      try {
+        const parsed = JSON.parse(line) as { ok?: unknown; output?: unknown };
+        if (typeof parsed.ok !== "boolean") continue;
+        return { ok: parsed.ok, output: String(parsed.output ?? "") };
+      } catch {
+        // 不是结果行，继续往上找
+      }
+    }
+    return null;
+  }
+
   /**
-   * 代码直跑（第 7.8 A 档，Codex code-mode 的最小可用形态）：
+   * 长驻代码会话：同一个 REPL 进程内连续执行小段 JS/Python，变量与导入状态保留。
+   * 进程本身不写进快照；线程重建后下一次调用自动重开。
+   */
+  private async execCodeMode(call: ToolCall): Promise<string> {
+    const { ports } = this.opts;
+    const args = call.arguments as unknown as { code?: unknown; language?: unknown; close?: unknown };
+    const code = String(args?.code ?? "").trim();
+    const language: "javascript" | "python" = args?.language === "python" ? "python" : "javascript";
+    if (args?.close === true && !code) {
+      await this.closeCodeMode();
+      return "代码会话已关闭。";
+    }
+    if (!code) return "code_mode 需要 code：说清这次要执行哪段代码。";
+    if (!ports.command?.startSession || !ports.command?.writeSession) {
+      return "当前环境未接入交互会话口，无法开长驻代码会话；用 run_code 跑一次性脚本。";
+    }
+    if (!ports.fs) return "当前环境未接入文件系统，无法落代码会话 runner。";
+    const cwd = this.codingSession?.repoPath || undefined;
+    if (this.codeModeSession && (this.codeModeSession.language !== language || this.codeModeSession.cwd !== cwd)) {
+      await this.closeCodeMode();
+    }
+
+    const guard = await this.guardianCheck(code, cwd);
+    if (guard.decision === "deny") {
+      ports.postUI("status", `guardian 拒绝代码会话：${guard.reason}`, { tool: "code_mode", ok: false, guardian: guard.reason });
+      return `代码被 guardian 审查拒绝（${guard.source}）：${guard.reason}\n不要换写法绕过；确需执行就把目标与影响写清楚。`;
+    }
+
+    if (!this.codeModeSession) {
+      const scriptName = language === "python" ? "code-mode.py" : "code-mode.mjs";
+      const script = language === "python" ? CODE_MODE_PY_SCRIPT : CODE_MODE_NODE_SCRIPT;
+      const scriptPath = (cwd ? cwd.replace(/\/+$/, "") + "/" : "") + ".xiaoluo-code/" + scriptName;
+      await ports.fs.writeFile(scriptPath, script);
+      const command = language === "python"
+        ? `.xiaoluo-code/${scriptName}`
+        : `"${process.execPath}" .xiaoluo-code/${scriptName}`;
+      const started = await ports.command.startSession(
+        language === "python" ? `python ${command}` : command,
+        { cwd, ttlMs: 30 * 60_000 },
+      );
+      if (started.status === "exited") {
+        return `代码会话启动失败（exit ${started.exitCode ?? "?"}）：\n${(started.output || "").slice(0, 1200)}\n确认运行时可用后再试；一次性的用 run_code。`;
+      }
+      this.codeModeSession = { id: started.sessionId, language, cwd };
+      ports.postUI("status", `代码会话已开：${language}${cwd ? " · " + cwd : ""}`, { tool: "code_mode", ok: true, target: cwd || "." });
+      this.journal.append("tool_result", `code_mode 开：${language}${cwd ? " @ " + cwd : ""}`, { tool: "code_mode" });
+    }
+
+    let res = await ports.command.writeSession(this.codeModeSession.id, JSON.stringify({ code }) + "\n", { waitMs: 5000 });
+    let parsed = this.parseCodeModeResult(res.output || "");
+    for (let i = 0; i < 3 && !parsed && res.status !== "exited"; i += 1) {
+      res = await ports.command.writeSession(this.codeModeSession.id, "", { waitMs: 3000 });
+      parsed = this.parseCodeModeResult(res.output || "");
+    }
+    if (res.status === "exited") {
+      this.codeModeSession = null;
+    }
+
+    const closeNote = args?.close === true ? "\n代码会话已按请求关闭。" : "";
+    if (args?.close === true) await this.closeCodeMode();
+    if (!parsed) {
+      return `代码会话没有返回结构化结果（status=${res.status}）：\n${(res.output || "（无输出）").slice(0, 2000)}${closeNote}`;
+    }
+    const output = parsed.output.trim().slice(0, 4000) || "（无输出）";
+    const status = parsed.ok ? "执行成功" : "执行失败";
+    ports.postUI("status", `代码会话${status}（${language}）`, {
+      tool: "code_mode", ok: parsed.ok, output: output.slice(0, 300),
+      ...(guard.decision === "review" ? { guardian: guard.reason } : {}),
+    });
+    this.journal.append("tool_result", `code_mode ${status}（${language}）`, { tool: "code_mode" });
+    return `【code_mode · ${language} · ${status}】\n${output}${closeNote}`;
+  }
+
+  /**
+   * 代码直跑（第 7.8 A 档，一次性脚本）：
    * 写一个临时脚本 → 交给 run_command 同一条链路（approval hooks + guardian + 沙箱 + 超时）
-   * → 成功即清理，失败保留脚本路径供排查。不做长驻会话（B/C 档已评估不做）。
+   * → 成功即清理，失败保留脚本路径供排查。需要同进程连续执行时用 code_mode。
    */
   private async execRunCode(call: ToolCall): Promise<string> {
     const { ports } = this.opts;
@@ -3032,6 +4776,11 @@ export class ChatAgent {
     const { ports } = this.opts;
     if (!ports.command) return "当前环境未接入命令执行通道。";
     const args = call.arguments as unknown as RunCommandArgs;
+    // 编程会话已经定位到某个仓库时，模型没传 cwd 就默认在仓库根执行，避免测试/构建跑错目录
+    const effectiveCwd = args.cwd || this.codingSession?.repoPath || undefined;
+    const cwdNote = !args.cwd && effectiveCwd
+      ? `\n【编程会话】未传 cwd，默认在 ${effectiveCwd} 执行。`
+      : "";
     // permission_request 钩子（第 2 项）：在命令真正下发前给老板一条可配置的否决线，
     // 规则命令退出码非 0 = 拒绝执行（与 Codex 的 permission hook 一致）；宿主侧四档审批照旧。
     {
@@ -3050,7 +4799,7 @@ export class ChatAgent {
     }
     // Guardian 审查（第 7.9 项）：规则命中高危直接拒；模型复核说 deny 也拒；
     // review 不拦，但把理由挂到结果里，让老板与模型都看见"这一下是有争议的"。
-    const guardian = await this.guardianCheck(args.command, args.cwd);
+    const guardian = await this.guardianCheck(args.command, effectiveCwd);
     if (guardian.decision === "deny") {
       ports.postUI("status", `guardian 拒绝执行：${guardian.reason}`, {
         tool: "run_command", target: args.command, ok: false, guardian: guardian.reason,
@@ -3072,20 +4821,20 @@ export class ChatAgent {
     // 后台长任务（对齐 DSH background jobs）：转服务通道执行，不受命令超时限制；service_status 查日志、stop_service 清场
     if (args.background) {
       if (!ports.service) return "后台任务需要服务管理通道，当前环境未接入；请改用普通 run_command 并控制时长。";
-      const info = await ports.service.start(args.command, { cwd: args.cwd });
+      const info = await ports.service.start(args.command, { cwd: effectiveCwd });
       if (info.status === "exited") {
         return `后台任务启动后即退出（exit ${info.exitCode ?? "?"}）：\n${info.logTail || "（无日志）"}\n排查原因后再试。`;
       }
       this.journal.append("tool_result", `后台任务已启动：${args.command}（id=${info.id}）`, { tool: "run_command" });
       ports.postUI("status", `后台任务运行中（id=${info.id}）`, { tool: "run_command", target: args.command, ok: true, output: info.logTail.slice(0, 400) });
-      return `后台任务已启动（id=${info.id}）${info.url ? "，地址 " + info.url : ""}，不受命令超时限制。用 service_status 查进度与日志尾部，stop_service 提前终止；跑完核对日志里的结果再向老板汇报。`;
+      return `后台任务已启动（id=${info.id}）${info.url ? "，地址 " + info.url : ""}，不受命令超时限制。用 service_status 查进度与日志尾部，stop_service 提前终止；跑完核对日志里的结果再向老板汇报。${cwdNote}`;
     }
     // 交互会话（学 Codex write_stdin）：进程常驻、stdin 可写，给 REPL / 等确认的 CLI 打字
     if (args.interactive) {
       if (!ports.command.startSession) {
         return "当前环境未接入交互会话口。请改用普通 run_command（能一次性给完输入时用管道 echo … | 传），或 background=true 转后台任务。";
       }
-      const sess = await ports.command.startSession(args.command, { cwd: args.cwd, pty: args.pty });
+      const sess = await ports.command.startSession(args.command, { cwd: effectiveCwd, pty: args.pty });
       const out = sess.output || "（启动后暂无输出）";
       const dropNote = sess.droppedChars ? `\n【另有 ${sess.droppedChars} 字符输出被环形缓冲挤掉】` : "";
       // 要了真终端却降级：必须说清楚，别让模型以为 isatty 为真
@@ -3107,10 +4856,10 @@ export class ChatAgent {
       ports.postUI("status", `开了交互会话 ${args.command}`, {
         tool: "run_command", target: args.command, ok: true, output: out.slice(0, 400),
       });
-      return `交互会话已开（id=${sess.sessionId}${sess.pid ? "，pid " + sess.pid : ""}）：\n${out}${dropNote}${ptyNote}\n用 write_stdin（session="${sess.sessionId}"）一行一行输入并取回新增输出；用完 close=true 收尾。`;
+      return `交互会话已开（id=${sess.sessionId}${sess.pid ? "，pid " + sess.pid : ""}）：\n${out}${dropNote}${ptyNote}\n用 write_stdin（session="${sess.sessionId}"）一行一行输入并取回新增输出；用完 close=true 收尾。${cwdNote}`;
     }
     const result = await ports.command.run(args.command, {
-      cwd: args.cwd,
+      cwd: effectiveCwd,
       timeoutMs: args.timeoutMs,
     });
     const tail = [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n---stderr---\n");
@@ -3124,6 +4873,8 @@ export class ChatAgent {
     const testNote = testReport
       ? `\n【测试信号】${testReport.passed ?? 0} 通过 / ${testReport.failed ?? 0} 失败${testReport.summary ? `（${testReport.summary}）` : ""}`
       : "";
+    // 编程会话账：cwd 更新仓库根；测试/构建类命令更新验收证据（模型自己跑的命令也算）
+    this.noteCodingCommand(args.command, result.exitCode, tail, effectiveCwd);
     if (result.exitCode !== 0) {
       const advice = diagnoseExecutionFailure(excerpt, args.command);
       ports.postUI("status", `命令失败（exit ${result.exitCode}）：${args.command}${advice ? `\n自动诊断：${advice.diagnosis}` : ""}`, {
@@ -3135,7 +4886,7 @@ export class ChatAgent {
       if (advice) this.journal.append("tool_result", `自愈诊断：${advice.diagnosis}`, { tool: "run_command" });
       return this.trackFailure(
         "run_command",
-        `命令退出码 ${result.exitCode}：\n${excerpt || "（无输出）"}${advice ? `\n[自愈诊断] ${advice.diagnosis}\n[换路指引] ${advice.hint}` : ""}${spillNote}${testNote}${netNote}${guardianNote}`,
+        `命令退出码 ${result.exitCode}：\n${excerpt || "（无输出）"}${advice ? `\n[自愈诊断] ${advice.diagnosis}\n[换路指引] ${advice.hint}` : ""}${spillNote}${testNote}${netNote}${guardianNote}${cwdNote}`,
       );
     }
     const ref = this.evidence.add("command", args.command, excerpt || "(exit 0)");
@@ -3144,7 +4895,7 @@ export class ChatAgent {
       ...(testReport ? { testReport } : {}),
       ...(result.spillPath ? { spillPath: result.spillPath } : {}),
     });
-    return `命令成功（exit 0，已入账 ${ref}）：\n${excerpt || "（无输出）"}${spillNote}${testNote}${netNote}${guardianNote}`;
+    return `命令成功（exit 0，已入账 ${ref}）：\n${excerpt || "（无输出）"}${spillNote}${testNote}${netNote}${guardianNote}${cwdNote}`;
   }
 
   /** 交互会话续写（write_stdin）：闸门在服务端按行扫，这里只回流新增输出、留痕与收尾 */
@@ -3369,28 +5120,31 @@ export class ChatAgent {
     const { ports } = this.opts;
     if (!ports.service) return "当前环境未接入服务管理通道。";
     const args = call.arguments as unknown as StartServiceArgs;
-    const info = await ports.service.start(args.command, { ttlMs: args.ttlMs, cwd: args.cwd });
+    // 部署/编程会话已锁定项目目录：不传 cwd 时默认在项目根启动，别再跑回工作区根
+    const effectiveCwd = args.cwd || this.codingSession?.repoPath || undefined;
+    const cwdNote = !args.cwd && effectiveCwd ? `\n【工作目录】未传 cwd，默认在 ${effectiveCwd} 启动。` : "";
+    const info = await ports.service.start(args.command, { ttlMs: args.ttlMs, cwd: effectiveCwd });
     if (info.status === "exited") {
       const advice = diagnoseExecutionFailure(info.logTail, args.command);
       ports.postUI("status", `服务启动后即退出（exit ${info.exitCode ?? "?"}）：${args.command}${advice ? `\n自动诊断：${advice.diagnosis}` : ""}`, {
         tool: "start_service", target: args.command, ok: false, output: info.logTail.slice(0, 400),
         diagnosis: advice?.diagnosis,
         // 宿主要按这条旁白认领/放弃「本对话启动的服务」，id 与 cwd 得跟着过去
-        serviceId: info.id, cwd: args.cwd,
+        serviceId: info.id, cwd: effectiveCwd,
       });
       if (advice) this.journal.append("tool_result", `自愈诊断：${advice.diagnosis}`, { tool: "start_service" });
       return this.trackFailure(
         "start_service",
-        `服务启动后即退出（exit ${info.exitCode ?? "?"}）：\n${info.logTail || "（无日志）"}${advice ? `\n[自愈诊断] ${advice.diagnosis}\n[换路指引] ${advice.hint}` : ""}`,
+        `服务启动后即退出（exit ${info.exitCode ?? "?"}）：\n${info.logTail || "（无日志）"}${advice ? `\n[自愈诊断] ${advice.diagnosis}\n[换路指引] ${advice.hint}` : ""}${cwdNote}`,
       );
     }
     const snapshot = renderServiceSnapshot(info);
     const ref = this.evidence.add("service", args.command, snapshot);
     ports.postUI("status", info.url ? `服务运行中 ${info.url}` : `服务已启动（id=${info.id}）`, {
       tool: "start_service", target: args.command, ok: true, output: info.logTail.slice(0, 400),
-      serviceId: info.id, cwd: args.cwd,
+      serviceId: info.id, cwd: effectiveCwd,
     });
-    return `服务启动成功（已入账 ${ref}）。把访问地址告诉老板：\n${snapshot}`;
+    return `服务启动成功（已入账 ${ref}）。把访问地址告诉老板：\n${snapshot}${cwdNote}`;
   }
 
   /** 服务管理（二期）：stop_service */
@@ -3494,6 +5248,30 @@ export class ChatAgent {
   private async execDebate(call: ToolCall): Promise<string> {
     const args = call.arguments as unknown as DebateIdeasArgs;
     if (!args.topic?.trim()) return "debate_ideas 需要议题 topic。";
+    const roleMode = args.mode === "roles" || (Array.isArray(args.roles) && args.roles.length > 0);
+    if (roleMode) {
+      const rawRoles = Array.isArray(args.roles)
+        ? args.roles.map((role) => String(role ?? "").trim()).filter(Boolean).slice(0, 4)
+        : [];
+      const roles: CouncilRole[] = (rawRoles.length ? rawRoles : ["researcher", "coder", "reviewer"]).map((role) => {
+        const known = AGENT_ROLES[role as keyof typeof AGENT_ROLES];
+        if (known) return { id: known.id, label: known.label, prompt: known.prompt };
+        return { id: role, label: role, prompt: "你是「" + role + "」，只从该角色立场提出可执行提案。" };
+      });
+      this.opts.ports.postUI("status", "角色辩论中（独立提案→角色投票→主持人裁决冲突）…");
+      const result = await runRoleCouncil({
+        callLLM: this.opts.ports.callLLM,
+        model: this.opts.model,
+        topic: args.topic,
+        roles,
+        vote: args.vote !== false,
+      });
+      this.usedTokens += result.usedTokens;
+      this.journal.append("tool_result", `role-council：${result.proposals.length} 个角色提案 / ${result.votes.length} 票`, {
+        tool: "debate_ideas",
+      });
+      return renderRoleCouncilResult(result);
+    }
     this.opts.ports.postUI("status", "多视角讨论中（各视角并发陈述→主持人综合）…");
     const result = await runDebate({
       callLLM: this.opts.ports.callLLM,
@@ -3633,6 +5411,9 @@ export class ChatAgent {
       retainedChars += cost;
     }
     const before = this.measureContext().tokens;
+    // P1-7 结构化锚点：目标/愿望/验收标准/关键文件/未完成项压缩前抽取，摘要后补齐漏项
+    const anchors = extractCompactionAnchors(oldMsgs, this.planTodos);
+    const anchorsBlock = formatCompactionAnchors(anchors);
     let digest = "";
     let summarySource = oldMsgs;
     try {
@@ -3646,7 +5427,13 @@ export class ChatAgent {
             messages: [
               ...msgs.slice(0, firstNonSystem),
               { role: "system", content: CONTEXT_SUMMARY_PROMPT },
-              { role: "user", content: renderMessagesForSummary(summarySource) },
+              {
+                role: "user",
+                content:
+                  renderMessagesForSummary(summarySource) +
+                  COMPACTION_PROMPT_ADDON +
+                  (anchorsBlock ? "\n\n【已抽取锚点，摘要必须逐条保留】\n" + anchorsBlock : ""),
+              },
             ],
             tools: [],
             model: this.opts.model,
@@ -3663,12 +5450,12 @@ export class ChatAgent {
           throw err;
         }
       }
-      digest = (resp.content ?? "").trim().slice(0, digestLimit);
+      digest = applyCompactionAnchors((resp.content ?? "").trim(), anchors, digestLimit + 600);
       this.usedTokens += resp.usage.promptTokens + resp.usage.completionTokens;
     } catch {
       // 摘要失败（上游不可用/额度不足）：回退免 LLM 规则压缩，保证上下文仍可收拢、不烧上游额度
       const fallbackLimit = [800, 500, 300][Math.min(this.compactCountThisTurn, 2)];
-      digest = this.buildLocalDigest(oldMsgs, fallbackLimit);
+      digest = applyCompactionAnchors(this.buildLocalDigest(oldMsgs, fallbackLimit), anchors, fallbackLimit + 600);
       this.journal.append("budget", "compact_local_fallback：模型摘要失败，改用本地规则压缩");
       ports.postUI("status", "上游模型服务不可用，已改用本地规则压缩保持上下文。");
     }
@@ -3938,6 +5725,9 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
   edit_file: 6000,
   write_code: 6000,
   preview_code: 4000,
+  render_screenshot: 3000,
+  verify_preview: 6000,
+  publish_plugin: 4000,
   generate_media: 3000,
   todo_write: 4000,
   load_skill: 4000,
@@ -3945,6 +5735,8 @@ const TOOL_RESULT_LIMITS: Record<string, number> = {
   save_skill: 4000,
   install_plugin: 4000,
   locate_local_service: 4000,
+  discover_capabilities: 6000,
+  collab_board: 3000,
 };
 function toolResultLimit(toolName: string, fallback: number): number {
   return TOOL_RESULT_LIMITS[toolName] ?? fallback;

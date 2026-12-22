@@ -18,7 +18,7 @@ import { HOST_TOOL_PORTS } from "../app/xiaoluo-brain/lib/brain/agent-wire.ts";
 
 const USER = "test-host-bridge";
 
-/** 服务端端口面上的宿主代跑字段 → 线上报的口名（deployProgram 字段对应 deploy 口，其余同名） */
+/** 服务端端口面上的宿主代跑字段 → 线上报的口名（deployProgram 已在服务端直接落盘，不再经宿主） */
 const HOST_FIELDS = {
   generateMedia: "generateMedia",
   vision: "vision",
@@ -26,7 +26,6 @@ const HOST_FIELDS = {
   webdriver: "webdriver",
   uia: "uia",
   ssh: "ssh",
-  deployProgram: "deploy",
   mcp: "mcp",
 };
 
@@ -100,6 +99,7 @@ test("反向通道全表打通：八个口逐个调，宿主回执原样回到�
 
   const A = { 参数: "第一参" };
   const B = "第二参";
+  const deployArtifact = { files: [{ path: "index.html", content: "<h1>ok</h1>" }] };
   let calls = 0;
   for (const field of Object.keys(HOST_FIELDS)) {
     const source = ports[field];
@@ -112,10 +112,14 @@ test("反向通道全表打通：八个口逐个调，宿主回执原样回到�
       assert.equal(result, "宿主回执：" + label, label + " 的宿主回执没原样回到内核手里");
     }
   }
+  // deployProgram 已在服务端沙箱落盘：直接产出文件与目录，不再走宿主桥回执
+  const deployed = await ports.deployProgram(deployArtifact, B);
+  assert.equal(deployed.fileCount, 1);
+  assert.match(deployed.dir, /^第二参-/);
 
   const expected = log.map((entry) => entry.label);
   assert.equal(log.length, calls, "有方法的这一跳没落到宿主手里");
-  assert.ok(calls >= 15, "宿主代跑面不该只有这几跳：" + expected.join(","));
+  assert.ok(calls >= 14, "宿主代跑面不该只有这几跳：" + expected.join(","));
 
   // 线上报的口名必须是协议认可的那几个（宿主声明与内核注册共用这份名单）
   for (const event of wire) {
@@ -135,8 +139,7 @@ test("反向通道全表打通：八个口逐个调，宿主回执原样回到�
   assert.deepEqual(evalCall.args, [A, B], "webdriver.eval(js, awaitPromise) 同上");
   const shot = wire.find((event) => event.port === "desktop" && event.call === "capture");
   assert.deepEqual(shot.args, [], "desktop.capture 是无参的，别把探针参数塞过去");
-  const deploy = wire.find((event) => event.port === "deploy");
-  assert.deepEqual(deploy.args, [A, B], "deploy 把产物与名字分两参交下去");
+  assert.equal(wire.some((event) => event.port === "deploy"), false, "deploy 已由服务端直接落盘，不应再发宿主桥请求");
 });
 
 test("宿主答不了的要当场抛出去：没接的口不猜、不兜圈", async () => {

@@ -1,0 +1,580 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-19T16:21:44.164Z",
+  "environment": {
+    "node": "v22.23.2",
+    "cargo": null,
+    "pnpm": "11.19.0",
+    "codexNodeModules": false,
+    "dshNodeModules": false,
+    "dshNodeEngine": "^24.22.3 || >=26.13.1"
+  },
+  "paths": {
+    "xiaoluo": "D:\\projects\\xiaoluo ai agent OS\\后台\\source",
+    "codex": "C:\\Users\\Zh\\AppData\\Local\\Doubao\\User Data\\Default\\.doubao\\agent_mode\\workspace\\refs\\codex-main",
+    "dsh": "C:\\Users\\Zh\\AppData\\Local\\Doubao\\User Data\\Default\\.doubao\\agent_mode\\workspace\\refs\\deepseek-harness-master"
+  },
+  "inventory": {
+    "xiaoluo": {
+      "source": {
+        "files": 489,
+        "lines": 156179
+      },
+      "testFiles": 130,
+      "declaredTestCalls": 783,
+      "runtimeTestCases": 748
+    },
+    "codex": {
+      "source": {
+        "files": 3955,
+        "lines": 1404927
+      },
+      "allRust": {
+        "files": 6671,
+        "lines": 2721433
+      },
+      "testFiles": 2716,
+      "rustTestAttributes": 25718
+    },
+    "dsh": {
+      "source": {
+        "files": 4312,
+        "lines": 740313
+      },
+      "testFiles": 3665,
+      "declaredTestCalls": 42802
+    }
+  },
+  "runtime": {
+    "selectedKeyTests": {
+      "command": "tsx --test tests/p0-alignment.test.mjs tests/windows-sandbox-hardening.test.mjs tests/protocol-snapshot.test.mjs tests/brain-stdin-session.test.mjs",
+      "exitCode": 0,
+      "durationMs": 13668,
+      "tests": 30,
+      "pass": 30,
+      "fail": 0
+    },
+    "acpStdioInitialize": {
+      "ok": true,
+      "id": 1,
+      "protocolVersion": 1,
+      "agentInfo": {
+        "name": "xiaoluo-agent-os",
+        "title": "小逻 AI Agent OS",
+        "version": "0.1.0"
+      },
+      "capabilities": {
+        "loadSession": false,
+        "promptCapabilities": {
+          "image": false,
+          "audio": false,
+          "embeddedContext": false
+        },
+        "mcpCapabilities": {
+          "http": false,
+          "sse": false
+        }
+      }
+    },
+    "fullGate": {
+      "command": "node scripts/gate.mjs",
+      "result": "passed",
+      "durationSeconds": 177.6,
+      "tests": "748/748",
+      "coverage": {
+        "line": "43.18% (下限 40%)",
+        "branch": "71.07% (下限 60%)",
+        "funcs": "42.4% (下限 33%)"
+      },
+      "log": "gate-20261220.log"
+    }
+  },
+  "capabilityMatrix": {
+    "protocol": {
+      "xiaoluo": [
+        {
+          "label": "JSON-RPC / v2 协议信封与生成类型",
+          "pass": true,
+          "matches": 19,
+          "evidence": [
+            "shared/agent-protocol.schema.json:7 :: \"jsonrpcVersion\": \"2.0\",",
+            "shared/agent-protocol.schema.json:10 :: \"thread/start\",",
+            "shared/agent-protocol.schema.json:62 :: \"TURN_RUNNING\": -32011,"
+          ]
+        },
+        {
+          "label": "ACP 桥接（initialize / session/prompt / session/update）",
+          "pass": true,
+          "matches": 5,
+          "evidence": [
+            "shared/acp-bridge.mjs:7 :: \"initialize\",",
+            "shared/acp-bridge.mjs:10 :: \"session/prompt\",",
+            "shared/acp-bridge.mjs:18 :: /** ACP initialize 返回能力声明 */"
+          ]
+        },
+        {
+          "label": "stdio 入口（stdin NDJSON 与 Content-Length）",
+          "pass": true,
+          "matches": 4,
+          "evidence": [
+            "scripts/agent-server-stdio.mjs:26 :: createStdioJsonRpcParser,",
+            "scripts/agent-server-stdio.mjs:246 :: const parser = createStdioJsonRpcParser(",
+            "scripts/agent-server-stdio.mjs:255 :: const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });"
+          ]
+        }
+      ],
+      "codex": [
+        {
+          "label": "App Server JSON-RPC 协议 crate",
+          "pass": true,
+          "matches": 30,
+          "evidence": [
+            "codex-rs/app-server-protocol/src/export.rs:230 :: |d| write_json_schema_with_return::<crate::JSONRPCRequest>(d, \"JSONRPCRequest\"),",
+            "codex-rs/app-server-protocol/src/export.rs:232 :: |d| write_json_schema_with_return::<crate::JSONRPCResponse>(d, \"JSONRPCResponse\"),",
+            "codex-rs/app-server-protocol/src/export.rs:233 :: |d| write_json_schema_with_return::<crate::JSONRPCError>(d, \"JSONRPCError\"),"
+          ]
+        },
+        {
+          "label": "stdio + WebSocket 传输",
+          "pass": true,
+          "matches": 141,
+          "evidence": [
+            "codex-rs/app-server-transport/src/transport/mod.rs:85 :: Stdio,",
+            "codex-rs/app-server-transport/src/transport/mod.rs:87 :: WebSocket { bind_address: SocketAddr },",
+            "codex-rs/app-server-transport/src/transport/mod.rs:95 :: InvalidWebSocketListenUrl(String),"
+          ]
+        },
+        {
+          "label": "独立 app-server / 协议导出",
+          "pass": true,
+          "matches": 4432,
+          "evidence": [
+            "codex-rs/app-server/src/account_notifications.rs:5 :: use codex_app_server_protocol::AccountLoginCompletedNotification;",
+            "codex-rs/app-server/src/account_notifications.rs:6 :: use codex_app_server_protocol::AccountUpdatedNotification;",
+            "codex-rs/app-server/src/app_info.rs:1 :: use codex_app_server_protocol::AppBranding as ApiAppBranding;"
+          ]
+        }
+      ],
+      "dsh": [
+        {
+          "label": "ACP 协议实现（initialize / session）",
+          "pass": true,
+          "matches": 3,
+          "evidence": [
+            "packages/acp/acp/src/index.ts:129 :: logger.warn(`acp: session/update failed: ${String(error)}`)",
+            "packages/acp/acp/src/index.ts:179 :: async initialize(_params: InitializeRequest): Promise<InitializeResponse> {",
+            "packages/acp/acp/src/index.ts:379 :: .onRequest(methods.agent.initialize, ({ params }) => implementation.initialize(params))"
+          ]
+        },
+        {
+          "label": "ACP SDK 接入（@agentclientprotocol/sdk）",
+          "pass": true,
+          "matches": 6,
+          "evidence": [
+            "packages/acp/acp/src/index.ts:32 :: type InitializeRequest,",
+            "packages/acp/acp/src/index.ts:33 :: type InitializeResponse,",
+            "packages/acp/acp/src/index.ts:47 :: } from '@agentclientprotocol/sdk'"
+          ]
+        },
+        {
+          "label": "事件投影到 ACP updates",
+          "pass": true,
+          "matches": 41,
+          "evidence": [
+            "packages/acp/acp/src/updates.ts:1 :: /** Standard ACP updates derived from committed DSH session events. */",
+            "packages/acp/acp/src/updates.ts:4 :: import type { SessionUpdate, ToolCallContent } from '@agentclientprotocol/sdk'",
+            "packages/acp/acp/src/updates.ts:14 :: * @returns ordered standard thought, message, and optional usage updates."
+          ]
+        }
+      ]
+    },
+    "toolPipeline": {
+      "xiaoluo": [
+        {
+          "label": "七阶段管线 validate→pre→approve→guard→execute→post→settle",
+          "pass": true,
+          "matches": 26,
+          "evidence": [
+            "app/xiaoluo-brain/lib/brain/tool-pipeline.ts:12 :: | \"validate\"",
+            "app/xiaoluo-brain/lib/brain/tool-pipeline.ts:13 :: | \"pre\"",
+            "app/xiaoluo-brain/lib/brain/tool-pipeline.ts:14 :: | \"approve\""
+          ]
+        },
+        {
+          "label": "结构化错误与超时",
+          "pass": true,
+          "matches": 13,
+          "evidence": [
+            "app/xiaoluo-brain/lib/brain/tool-pipeline.ts:6 :: *  - 支持 AbortSignal、超时、结构化错误 ToolPipelineError",
+            "app/xiaoluo-brain/lib/brain/tool-pipeline.ts:24 :: | \"TOOL_TIMEOUT\"",
+            "app/xiaoluo-brain/lib/brain/tool-pipeline.ts:28 :: export class ToolPipelineError extends Error {"
+          ]
+        },
+        {
+          "label": "阶段观测钩子",
+          "pass": true,
+          "matches": 3,
+          "evidence": [
+            "app/xiaoluo-brain/lib/brain/tool-pipeline.ts:7 :: *  - 每个阶段可观测（onStage），失败能定位到阶段与错误码",
+            "app/xiaoluo-brain/lib/brain/tool-pipeline.ts:88 :: onStage?: (stage: ToolPipelineStage, durationMs: number) => void;",
+            "app/xiaoluo-brain/lib/brain/tool-pipeline.ts:124 :: options.onStage?.(stage, Date.now() - startedAt);"
+          ]
+        }
+      ],
+      "codex": [
+        {
+          "label": "工具调用 hooks（PreToolUse / PostToolUse）",
+          "pass": true,
+          "matches": 295,
+          "evidence": [
+            "codex-rs/hooks/src/declarations.rs:91 :: event_name: HookEventName::PreToolUse,",
+            "codex-rs/hooks/src/declarations.rs:95 :: event_name: HookEventName::PreToolUse,",
+            "codex-rs/hooks/src/lib.rs:32 :: \"PreToolUse\","
+          ]
+        },
+        {
+          "label": "工具审批与执行边界",
+          "pass": true,
+          "matches": 2347,
+          "evidence": [
+            "codex-rs/core/src/tools/approvals.rs:1 :: //! Central approval policy-stage execution and reviewer routing.",
+            "codex-rs/core/src/tools/approvals.rs:2 :: //! Managed human checkpoints cannot be satisfied by hooks, automated review, or reusable approvals.",
+            "codex-rs/core/src/tools/approvals.rs:4 :: use crate::command_canonicalization::canonicalize_command_for_approval;"
+          ]
+        },
+        {
+          "label": "MCP 工具调用",
+          "pass": true,
+          "matches": 6759,
+          "evidence": [
+            "codex-rs/rmcp-client/src/auth_status.rs:7 :: use codex_protocol::protocol::McpAuthStatus;",
+            "codex-rs/rmcp-client/src/auth_status.rs:11 :: use rmcp::transport::AuthorizationManager;",
+            "codex-rs/rmcp-client/src/auth_status.rs:12 :: use rmcp::transport::auth::AuthError;"
+          ]
+        }
+      ],
+      "dsh": [
+        {
+          "label": "tools/pre-execute → approval → guards → execute → post-execute",
+          "pass": true,
+          "matches": 37,
+          "evidence": [
+            "packages/core/tools/src/pipeline.ts:9 :: import type {} from '@deepseek-ai/dsh-user-approval'",
+            "packages/core/tools/src/pipeline.ts:26 :: * fails the call after `tools/pre-execute`, approval, guards, and",
+            "packages/core/tools/src/pipeline.ts:27 :: * `tools/execute` wrappers, and `tools/post-execute` sees the failure. A"
+          ]
+        },
+        {
+          "label": "批量/并行工具结算",
+          "pass": true,
+          "matches": 54,
+          "evidence": [
+            "packages/core/tools/src/batch.ts:2 :: * Dispatch may overlap but policy and results stay in model order. On abort or scheduler failure stop",
+            "packages/core/tools/src/batch.ts:3 :: * scheduling and drain started calls. Abort fills skipped results. Terminal failures leave recovery to the",
+            "packages/core/tools/src/batch.ts:10 :: import { TOOL_ABORTED_BEFORE_DISPATCH } from './contracts.ts'"
+          ]
+        },
+        {
+          "label": "JSON Schema 入参校验",
+          "pass": true,
+          "matches": 94,
+          "evidence": [
+            "packages/core/tools/src/json-schema.ts:2 :: * Validates the schema subset shared by tools, PTC and subagents. Reject unsupported keywords. Consumers",
+            "packages/core/tools/src/json-schema.ts:3 :: * requiring an object root must also apply {@link assertObjectJsonSchema}.",
+            "packages/core/tools/src/json-schema.ts:5 :: * @module dsh-tools/json-schema"
+          ]
+        }
+      ]
+    },
+    "execPolicy": {
+      "xiaoluo": [
+        {
+          "label": "声明式规则 allow/ask/deny 与 commandPrefix",
+          "pass": true,
+          "matches": 35,
+          "evidence": [
+            "shared/exec-policy.mjs:2 :: // 规则只有一份：命令前缀 / 精确命令 / 路径范围 / 网络主机 / 效果（allow|ask|deny）",
+            "shared/exec-policy.mjs:5 :: // - deny 永远优先于 allow；allow 不能覆盖内置 blocked 风险",
+            "shared/exec-policy.mjs:10 :: export const EXEC_POLICY_EFFECTS = [\"allow\", \"ask\", \"deny\"];"
+          ]
+        },
+        {
+          "label": "规则过期、路径/主机约束与 always-allow",
+          "pass": true,
+          "matches": 12,
+          "evidence": [
+            "shared/exec-policy.mjs:41 :: function matchesHosts(command, hosts) {",
+            "shared/exec-policy.mjs:42 :: if (!Array.isArray(hosts) || hosts.length === 0) return true;",
+            "shared/exec-policy.mjs:45 :: return targets.every((host) => isAllowlistedHost(host, hosts));"
+          ]
+        },
+        {
+          "label": "规则持久化",
+          "pass": true,
+          "matches": 31,
+          "evidence": [
+            "app/lib/exec-policy-store.ts:2 :: * ExecPolicy 持久化（P0-4）：每个用户工作区一份 `.xiaoluo/exec-policy.json`。",
+            "app/lib/exec-policy-store.ts:10 :: buildAlwaysAllowRule,",
+            "app/lib/exec-policy-store.ts:12 :: normalizeExecPolicyRules,"
+          ]
+        }
+      ],
+      "codex": [
+        {
+          "label": "Starlark ExecPolicy 规则解析",
+          "pass": true,
+          "matches": 14,
+          "evidence": [
+            "codex-rs/execpolicy/src/parser.rs:4 :: use starlark::any::ProvidesStaticType;",
+            "codex-rs/execpolicy/src/parser.rs:5 :: use starlark::environment::GlobalsBuilder;",
+            "codex-rs/execpolicy/src/parser.rs:6 :: use starlark::environment::Module;"
+          ]
+        },
+        {
+          "label": "策略决策 allow/deny/ask",
+          "pass": true,
+          "matches": 48,
+          "evidence": [
+            "codex-rs/execpolicy/src/amend.rs:9 :: use crate::Decision;",
+            "codex-rs/execpolicy/src/amend.rs:89 :: decision: Decision,",
+            "codex-rs/execpolicy/src/amend.rs:107 :: Decision::Allow => \"allow\","
+          ]
+        },
+        {
+          "label": "审批级别枚举",
+          "pass": true,
+          "matches": 24,
+          "evidence": [
+            "codex-rs/app-server-protocol/src/protocol/v2/shared.rs:6 :: use codex_protocol::protocol::AskForApproval as CoreAskForApproval;",
+            "codex-rs/app-server-protocol/src/protocol/v2/shared.rs:233 :: pub enum AskForApproval {",
+            "codex-rs/app-server-protocol/src/protocol/v2/shared.rs:251 :: impl AskForApproval {"
+          ]
+        }
+      ],
+      "dsh": [
+        {
+          "label": "沙箱策略与会话模式",
+          "pass": true,
+          "matches": 89,
+          "evidence": [
+            "packages/sandbox/sandbox-policy/src/index.ts:2 :: * Resolves one policy per operation for filesystem, shell and terminal enforcement. Publish that policy",
+            "packages/sandbox/sandbox-policy/src/index.ts:3 :: * through the logged request context so replay sees the same mode and roots. Backends own enforcement.",
+            "packages/sandbox/sandbox-policy/src/index.ts:5 :: * @module @deepseek-ai/dsh-sandbox-policy"
+          ]
+        },
+        {
+          "label": "审批 seam（ask / allowed-once）",
+          "pass": true,
+          "matches": 37,
+          "evidence": [
+            "packages/core/tools/src/contracts.ts:326 :: * before `tools/pre-execute`, so policy, approval, the tool body, and result",
+            "packages/core/tools/src/contracts.ts:476 :: * runs only after an approval service returns `allowed-once` and otherwise",
+            "packages/core/tools/src/contracts.ts:477 :: * denies; its `reason` is the audited approval reason and its optional"
+          ]
+        },
+        {
+          "label": "命令前缀规则 DSL（commandPrefix / prefix_rule / execpolicy）",
+          "pass": false,
+          "matches": 0,
+          "evidence": []
+        }
+      ]
+    },
+    "recovery": {
+      "xiaoluo": [
+        {
+          "label": "恢复状态投影 + 恢复 meta 只补一次",
+          "pass": true,
+          "matches": 14,
+          "evidence": [
+            "app/xiaoluo-brain/lib/brain/recovery.ts:29 :: recoveredTurnId: number | null;",
+            "app/xiaoluo-brain/lib/brain/recovery.ts:49 :: export function projectRecoveryState(events: ThreadEvent[], snapshot?: RecoverySnapshot | null): RecoveryState {",
+            "app/xiaoluo-brain/lib/brain/recovery.ts:51 :: let recoveredTurnId: number | null = null;"
+          ]
+        },
+        {
+          "label": "幂等键识别与草稿去重",
+          "pass": true,
+          "matches": 4,
+          "evidence": [
+            "app/xiaoluo-brain/lib/brain/recovery.ts:129 :: export function hasIdempotencyKey(events: ThreadEvent[], key: string): boolean {",
+            "app/xiaoluo-brain/lib/brain/recovery.ts:135 :: typeof event.payload.idempotencyKey === \"string\" &&",
+            "app/xiaoluo-brain/lib/brain/recovery.ts:136 :: event.payload.idempotencyKey === target,"
+          ]
+        },
+        {
+          "label": "会话事件日志与回合回滚",
+          "pass": true,
+          "matches": 55,
+          "evidence": [
+            "app/xiaoluo-brain/lib/brain/session-events.ts:4 :: * 事件流的事实源从「每会话一份 JSONL」升级为 MySQL `xiaoluo_v2_session_events`，",
+            "app/xiaoluo-brain/lib/brain/session-events.ts:6 :: *  - 写：event-log 追加 JSONL 后调用 mirrorSessionEventsToDb（best-effort，DB 故障不影响本地事件）",
+            "app/xiaoluo-brain/lib/brain/session-events.ts:7 :: *  - 读：event-log 优先从 DB 投影读取，DB 不可用或无记录时回退 JSONL"
+          ]
+        }
+      ],
+      "codex": [
+        {
+          "label": "Rollout 持久化与同一解码器恢复/投影",
+          "pass": true,
+          "matches": 129,
+          "evidence": [
+            "codex-rs/rollout/src/compression.rs:166 :: let mut decoder = zstd::stream::read::Decoder::new(&input)?;",
+            "codex-rs/rollout/src/compression.rs:167 :: io::copy(&mut decoder, &mut output)?;",
+            "codex-rs/rollout/src/compression.rs:1052 :: let mut decoder = zstd::stream::read::Decoder::new(input)?;"
+          ]
+        },
+        {
+          "label": "Thread Store 历史与迁移",
+          "pass": true,
+          "matches": 2636,
+          "evidence": [
+            "codex-rs/thread-store/src/error.rs:2 :: use codex_protocol::protocol::ThreadHistoryMode;",
+            "codex-rs/thread-store/src/error.rs:7 :: pub(crate) fn reject_paginated_history_mode(",
+            "codex-rs/thread-store/src/error.rs:8 :: history_mode: ThreadHistoryMode,"
+          ]
+        },
+        {
+          "label": "压缩/截断与状态恢复",
+          "pass": true,
+          "matches": 125,
+          "evidence": [
+            "codex-rs/rollout/src/compression/access_metadata.rs:3 :: //! or discard a macOS ACL when switching between plain and compressed files.",
+            "codex-rs/rollout/src/compression/blocking_reader.rs:56 :: return Err(io::Error::other(\"compressed rollout reader is busy\"));",
+            "codex-rs/rollout/src/compression/error_metrics.rs:1 :: //! Failure labels for rollout compression. Only static stages and bounded I/O kinds"
+          ]
+        }
+      ],
+      "dsh": [
+        {
+          "label": "未完成 turn / tool 调用尾部修复",
+          "pass": true,
+          "matches": 8,
+          "evidence": [
+            "packages/core/session/src/repair.ts:3 :: * and fork seeds. Tail repair preserves closed steps and supplies only missing",
+            "packages/core/session/src/repair.ts:5 :: * @module @deepseek-ai/dsh-session/repair",
+            "packages/core/session/src/repair.ts:15 :: export const TOOL_NOT_STARTED = 'TOOL_NOT_STARTED'"
+          ]
+        },
+        {
+          "label": "会话 fork 与事件日志",
+          "pass": true,
+          "matches": 28,
+          "evidence": [
+            "packages/core/session/src/fork.ts:3 :: * @module @deepseek-ai/dsh-session/fork",
+            "packages/core/session/src/fork.ts:8 :: import type { SessionEvent, SessionSeq as SessionSeqType } from './types.ts'",
+            "packages/core/session/src/fork.ts:11 :: * Copy an inclusive event prefix, mark its inherited cut, and close its open tail with forked results"
+          ]
+        },
+        {
+          "label": "JSONL 持久化与迁移",
+          "pass": true,
+          "matches": 85,
+          "evidence": [
+            "packages/core/session-store/src/index.ts:3 :: * the derived LLM message history. Persistence is a plugin concern (subscribe",
+            "packages/core/session-store/src/index.ts:136 :: * of the log. A Session format migration retains records on a best-effort",
+            "packages/core/session-store/src/index.ts:264 :: // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred."
+          ]
+        }
+      ]
+    },
+    "windowsSandbox": {
+      "xiaoluo": [
+        {
+          "label": "低完整性令牌 + Job Object 限额 + 进程树强杀",
+          "pass": true,
+          "matches": 6,
+          "evidence": [
+            "shared/sandbox/launcher.ps1:17 :: [DllImport(\"kernel32.dll\", SetLastError=true, CharSet=CharSet.Unicode)] public static extern IntPtr CreateJobObjectW(Int",
+            "shared/sandbox/launcher.ps1:19 :: [DllImport(\"kernel32.dll\", SetLastError=true)] public static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hP",
+            "shared/sandbox/launcher.ps1:53 :: IntPtr job = CreateJobObjectW(IntPtr.Zero, null);"
+          ]
+        },
+        {
+          "label": "命令路径围栏 + taskkill /T /F + 交互会话回收",
+          "pass": true,
+          "matches": 8,
+          "evidence": [
+            "app/lib/brain-sandbox.ts:641 :: export function checkPathFence(command: string, workspaceRoot: string): string[] {",
+            "app/lib/brain-sandbox.ts:857 :: /** 进程树级杀除：Windows 上杀 cmd 壳不会带走子进程，必须 taskkill /T；POSIX 走进程组 */",
+            "app/lib/brain-sandbox.ts:861 :: // 绝对路径：按名调用会走 PATH，PATH 里可写目录能劫持 taskkill（且服务进程 PATH 常被裁剪）"
+          ]
+        },
+        {
+          "label": "插件 iframe origin 校验",
+          "pass": true,
+          "matches": 7,
+          "evidence": [
+            "app/components/plugin-runtime-frame.tsx:71 :: const target = new URL(url, window.location.origin);",
+            "app/components/plugin-runtime-frame.tsx:141 :: const parsed = new URL(runtimeUrl, window.location.origin);",
+            "app/components/plugin-runtime-frame.tsx:142 :: return parsed.origin === \"null\" ? \"*\" : parsed.origin;"
+          ]
+        }
+      ],
+      "codex": [
+        {
+          "label": "Windows sandbox crate（ACL/受限令牌/网络过滤）",
+          "pass": true,
+          "matches": 854,
+          "evidence": [
+            "codex-rs/windows-sandbox-rs/src/acl.rs:25 :: use windows_sys::Win32::Security::ACL;",
+            "codex-rs/windows-sandbox-rs/src/acl.rs:26 :: use windows_sys::Win32::Security::ACL_SIZE_INFORMATION;",
+            "codex-rs/windows-sandbox-rs/src/acl.rs:27 :: use windows_sys::Win32::Security::AclSizeInformation;"
+          ]
+        },
+        {
+          "label": "Windows sandbox service / provisioning",
+          "pass": true,
+          "matches": 672,
+          "evidence": [
+            "codex-rs/windows-sandbox-service/src/ipc.rs:1 :: //! Authenticated local IPC for the Windows sandbox provisioning service.",
+            "codex-rs/windows-sandbox-service/src/ipc.rs:2 :: //! Expected service limitations defer provisioning to the client's elevated helper;",
+            "codex-rs/windows-sandbox-service/src/ipc.rs:14 :: pub(crate) use authentication::ClientIdentity;"
+          ]
+        },
+        {
+          "label": "跨平台沙箱统一管理",
+          "pass": true,
+          "matches": 2063,
+          "evidence": [
+            "codex-rs/sandboxing/src/bwrap.rs:1 :: use crate::policy_transforms::should_require_platform_sandbox;",
+            "codex-rs/sandboxing/src/bwrap.rs:4 :: use codex_protocol::permissions::FileSystemSandboxKind;",
+            "codex-rs/sandboxing/src/bwrap.rs:5 :: use codex_protocol::permissions::FileSystemSandboxPolicy;"
+          ]
+        }
+      ],
+      "dsh": [
+        {
+          "label": "Windows ACL + Low integrity 标签",
+          "pass": true,
+          "matches": 108,
+          "evidence": [
+            "packages/sandbox/sandbox-windows-acl/src/acl-skill.ts:2 :: * Registers the bundled Windows sandbox ACL diagnosis skill.",
+            "packages/sandbox/sandbox-windows-acl/src/acl-skill.ts:20 :: /** Bundled skill that diagnoses Windows sandbox ACL failures. */",
+            "packages/sandbox/sandbox-windows-acl/src/acl-skill.ts:21 :: export const ACL_DIAGNOSIS_SKILL = 'diagnose-windows-sandbox-acl'"
+          ]
+        },
+        {
+          "label": "受限令牌 / 进程创建",
+          "pass": true,
+          "matches": 95,
+          "evidence": [
+            "packages/sandbox/sandbox-windows-acl/src/token.ts:2 :: * Restricted-token construction: open the current process token, extract its",
+            "packages/sandbox/sandbox-windows-acl/src/token.ts:3 :: * logon SID, build the well-known SIDs, and call CreateRestrictedToken with",
+            "packages/sandbox/sandbox-windows-acl/src/token.ts:6 :: * all of these and silently ran children with the FULL, unrestricted token."
+          ]
+        },
+        {
+          "label": "Win32 Job Object",
+          "pass": true,
+          "matches": 38,
+          "evidence": [
+            "packages/subprocess/win32-process/src/abi.ts:36 :: export const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000",
+            "packages/subprocess/win32-process/src/abi.ts:39 :: /** QueryInformationJobObject class for basic accounting and active-process count. */",
+            "packages/subprocess/win32-process/src/abi.ts:40 :: export const JobObjectBasicAccountingInformation = 1"
+          ]
+        }
+      ]
+    }
+  }
+}

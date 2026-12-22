@@ -52,8 +52,8 @@ export function CanvasFloatBar({
           "brain-dock-float" +
           (onCanvas && brainDockOpen && !pluginsHubOpen ? " is-active" : "")
         }
-        title="小逻结果面板"
-        aria-label="小逻结果面板"
+        title="小逻工作台"
+        aria-label="小逻工作台"
         onClick={() => onAction("brain-dock")}
       >
         <AppWindow size={18} />
@@ -98,8 +98,8 @@ export function CanvasFloatBar({
       <button
         type="button"
         className={"canvas-float-nav" + (currentView === "capabilities" ? " is-active" : "")}
-        title="能力中心"
-        aria-label="能力中心"
+        title="Skill 中心"
+        aria-label="Skill 中心"
         onClick={() => onAction("capabilities")}
       >
         <Blocks size={18} />

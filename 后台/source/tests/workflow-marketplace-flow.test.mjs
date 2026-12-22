@@ -254,7 +254,8 @@ test("connects Workflow marketplace UI and isolated plugin execution", async () 
     marketplace,
     installer,
     canvas,
-    capabilities,
+    capabilitiesView,
+    marketplacePanel,
     worker,
     migration,
     collaborationMigration,
@@ -264,10 +265,12 @@ test("connects Workflow marketplace UI and isolated plugin execution", async () 
       source("app/api/v2/workflows/install/route.ts"),
       source("app/components/canvas-view.tsx"),
       source("app/components/capabilities-view.tsx"),
+      source("app/components/marketplace-panel.tsx"),
       source("app/lib/kernel-worker.ts"),
       source("drizzle/0012_workflow_marketplace_node_roles.sql"),
       source("drizzle/0014_canvas_enterprise_live_shares.sql"),
     ]);
+  const capabilities = capabilitiesView + "\n" + marketplacePanel;
 
   assert.match(marketplace, /sanitizeWorkflowGraph/);
   assert.match(marketplace, /workflow\.version\.published/);
@@ -293,11 +296,13 @@ test("connects Workflow marketplace UI and isolated plugin execution", async () 
 });
 
 test("only system administrators can delete shared Workflow canvases", async () => {
-  const [marketplace, capabilities, styles] = await Promise.all([
+  const [marketplace, capabilitiesView, marketplacePanel, styles] = await Promise.all([
     source("app/api/v2/workflows/marketplace/route.ts"),
     source("app/components/capabilities-view.tsx"),
+    source("app/components/marketplace-panel.tsx"),
     source("app/globals.css"),
   ]);
+  const capabilities = capabilitiesView + "\n" + marketplacePanel;
 
   assert.match(marketplace, /export async function DELETE\(request: Request\)/);
   assert.match(marketplace, /user\.platformRole !== "system_admin"/);

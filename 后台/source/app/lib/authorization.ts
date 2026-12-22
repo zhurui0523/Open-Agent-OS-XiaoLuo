@@ -1,8 +1,24 @@
 import type { RowDataPacket } from "mysql2/promise";
 import { mysqlRows } from "./mysql";
+import { evaluateAbac, type AbacAction, type ResourceClassification } from "./abac";
+import { recordDomainEvent } from "./domain-events";
 
 export type WorkspaceRole = "owner" | "admin" | "editor" | "viewer";
 export type AccessLevel = "view" | "edit" | "manage";
+
+export interface AuthorizationContext {
+  platformRole?: "system_admin" | "user";
+  mfa?: boolean;
+  ip?: string;
+  riskScore?: number;
+  classification?: ResourceClassification;
+}
+
+const accessToAction: Record<AccessLevel, AbacAction> = {
+  view: "read",
+  edit: "write",
+  manage: "manage",
+};
 
 const roleWeight: Record<WorkspaceRole, number> = {
   viewer: 1,
@@ -34,17 +50,82 @@ function canAccess(row: AccessRow, required: AccessLevel) {
   );
 }
 
-function forbidden() {
-  return new Response(JSON.stringify({ error: "没有访问该资源的权限" }), {
+function effectiveRole(row: AccessRow): WorkspaceRole {
+  const directRole: WorkspaceRole | null =
+    row.directPermission === "manage"
+      ? "admin"
+      : row.directPermission === "edit"
+        ? "editor"
+        : row.directPermission === "view"
+          ? "viewer"
+          : null;
+  const workspaceRole = row.role ?? null;
+  if (!workspaceRole) return directRole ?? "viewer";
+  if (!directRole) return workspaceRole;
+  return roleWeight[workspaceRole] >= roleWeight[directRole]
+    ? workspaceRole
+    : directRole;
+}
+
+function forbidden(reason = "没有访问该资源的权限") {
+  return new Response(JSON.stringify({ error: reason }), {
     status: 403,
     headers: { "content-type": "application/json; charset=utf-8" },
   });
+}
+
+async function enforceAbac(input: {
+  userId: string;
+  role: WorkspaceRole;
+  workspaceId: string;
+  resourceType: string;
+  resourceId: string;
+  required: AccessLevel;
+  context?: AuthorizationContext;
+}) {
+  const decision = evaluateAbac({
+    subject: {
+      userId: input.userId,
+      role: input.role,
+      platformRole: input.context?.platformRole ?? "user",
+      mfa: input.context?.mfa ?? false,
+    },
+    resource: {
+      type: input.resourceType,
+      id: input.resourceId,
+      workspaceId: input.workspaceId,
+      classification: input.context?.classification ?? "internal",
+    },
+    action: accessToAction[input.required],
+    environment: {
+      ip: input.context?.ip,
+      riskScore: input.context?.riskScore,
+      hour: new Date().getHours(),
+    },
+  });
+  if (!decision.allowed) {
+    void recordDomainEvent({
+      workspaceId: input.workspaceId,
+      actorUserId: input.userId,
+      eventType: "security.abac.denied",
+      entityType: input.resourceType,
+      entityId: input.resourceId,
+      detail: {
+        policyId: decision.policyId,
+        reason: decision.reason,
+        action: input.required,
+      },
+    }).catch(() => undefined);
+    throw forbidden(`ABAC 拒绝：${decision.reason}`);
+  }
+  return decision;
 }
 
 export async function requireWorkspaceAccess(
   userId: string,
   workspaceId: string,
   required: AccessLevel = "view",
+  context?: AuthorizationContext,
 ) {
   const rows = await mysqlRows<AccessRow>(
     `SELECT wm.role, NULL AS directPermission
@@ -58,6 +139,15 @@ export async function requireWorkspaceAccess(
   );
   const row = rows[0];
   if (!row || !canAccess(row, required)) throw forbidden();
+  await enforceAbac({
+    userId,
+    role: effectiveRole(row),
+    workspaceId,
+    resourceType: "workspace",
+    resourceId: workspaceId,
+    required,
+    context,
+  });
   return row;
 }
 
@@ -65,6 +155,7 @@ export async function requireProjectAccess(
   userId: string,
   projectId: string,
   required: AccessLevel = "view",
+  context?: AuthorizationContext,
 ) {
   const rows = await mysqlRows<AccessRow & { workspaceId: string }>(
     `SELECT
@@ -85,6 +176,15 @@ export async function requireProjectAccess(
   );
   const row = rows[0];
   if (!row || !canAccess(row, required)) throw forbidden();
+  await enforceAbac({
+    userId,
+    role: effectiveRole(row),
+    workspaceId: row.workspaceId,
+    resourceType: "project",
+    resourceId: projectId,
+    required,
+    context,
+  });
   return row;
 }
 
@@ -93,6 +193,7 @@ export async function requireCanvasAccess(
   canvasId: string,
   required: AccessLevel = "view",
   includeDeleted = false,
+  context?: AuthorizationContext,
 ) {
   const rows = await mysqlRows<
     AccessRow & { projectId: string; workspaceId: string }
@@ -146,5 +247,14 @@ export async function requireCanvasAccess(
   );
   const row = rows[0];
   if (!row || !canAccess(row, required)) throw forbidden();
+  await enforceAbac({
+    userId,
+    role: effectiveRole(row),
+    workspaceId: row.workspaceId,
+    resourceType: "canvas",
+    resourceId: canvasId,
+    required,
+    context,
+  });
   return row;
 }

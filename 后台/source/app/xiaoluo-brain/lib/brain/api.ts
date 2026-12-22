@@ -33,6 +33,11 @@ export interface HttpStoreOptions {
   base?: string;
   /** 请求超时毫秒（默认 5000：本地服务慢请求不应阻塞对话） */
   timeoutMs?: number;
+  /**
+   * 旧线程 id：同一工作任务曾在画布页签下按 canvasId 起过对话，后来才补上 taskId。
+   * load 时把它作为服务端迁移来源，一次性把旧快照并到当前 task 线程，避免同一任务两个对话。
+   */
+  legacyConversationId?: string;
 }
 
 /** 带超时的 fetch（AbortController；超时/断网统一抛错由调用方降级） */
@@ -57,22 +62,30 @@ const LS_KEY_PREFIX = "xiaoluo-chat:";
 export class HttpChatStore implements ChatStore {
   private readonly base: string;
   private readonly timeoutMs: number;
+  private readonly legacyConversationId?: string;
 
   constructor(opts?: HttpStoreOptions) {
     this.base = (opts?.base ?? XIAOLUO_API_BASE).replace(/\/$/, "");
     this.timeoutMs = opts?.timeoutMs ?? 5000;
+    this.legacyConversationId = opts?.legacyConversationId || undefined;
   }
 
   async load(conversationId: string): Promise<ChatPersistence | null> {
     // 1. 优先从服务端加载
     try {
+      const legacy =
+        this.legacyConversationId && this.legacyConversationId !== conversationId
+          ? `?adoptFrom=${encodeURIComponent(this.legacyConversationId)}`
+          : "";
       const resp = await fetchWithTimeout(
-        `${this.base}/api/v2/chat/${encodeURIComponent(conversationId)}`,
+        `${this.base}/api/v2/chat/${encodeURIComponent(conversationId)}${legacy}`,
         { method: "GET" },
         this.timeoutMs,
       );
       if (resp.ok) {
         const data = (await resp.json()) as ChatPersistence;
+        // 服务端 adopt 后可能还带着旧 id：以当前线程为准，事件订阅与后续存档才不会错位
+        if (data.conversationId !== conversationId) data.conversationId = conversationId;
         // 服务端有数据：同步回写 localStorage（本地缓存加速下次加载）
         try {
           localStorage.setItem(LS_KEY_PREFIX + conversationId, JSON.stringify(data));
@@ -86,23 +99,30 @@ export class HttpChatStore implements ChatStore {
     }
     // 2. localStorage 降级（免登录档 / 服务不可用时）
     try {
-      const raw = localStorage.getItem(LS_KEY_PREFIX + conversationId);
-      return raw ? (JSON.parse(raw) as ChatPersistence) : null;
+      const raw =
+        localStorage.getItem(LS_KEY_PREFIX + conversationId) ??
+        (this.legacyConversationId && this.legacyConversationId !== conversationId
+          ? localStorage.getItem(LS_KEY_PREFIX + this.legacyConversationId)
+          : null);
+      if (!raw) return null;
+      const data = JSON.parse(raw) as ChatPersistence;
+      if (data.conversationId !== conversationId) data.conversationId = conversationId;
+      if (raw !== localStorage.getItem(LS_KEY_PREFIX + conversationId)) {
+        localStorage.setItem(LS_KEY_PREFIX + conversationId, JSON.stringify(data));
+      }
+      return data;
     } catch {
       return null;
     }
   }
 
   async save(conversationId: string, data: ChatPersistence): Promise<void> {
-    // 1. 双写 localStorage（免登录档主要存储，登录档加速恢复）
+    // 服务端是唯一事实源：先上报，只有上报失败才落本地兜底缓存。
+    // 之前的无条件双写会让 localStorage 变成第二份独立消息流，服务端与浏览器各记一套，
+    // 重启/换页签后两边对不上。
+    let persisted = false;
     try {
-      localStorage.setItem(LS_KEY_PREFIX + conversationId, JSON.stringify(data));
-    } catch {
-      /* 存储满则放弃本地持久化 */
-    }
-    // 2. 上报服务端（登录档主要存储，免登录档静默失败）
-    try {
-      await fetchWithTimeout(
+      const resp = await fetchWithTimeout(
         `${this.base}/api/v2/chat/${encodeURIComponent(conversationId)}`,
         {
           method: "PUT",
@@ -111,8 +131,16 @@ export class HttpChatStore implements ChatStore {
         },
         this.timeoutMs,
       );
+      persisted = resp.ok;
     } catch {
-      /* 上报失败不阻断对话；下次存档会再带上完整历史，天然自愈 */
+      persisted = false;
+    }
+    if (!persisted) {
+      try {
+        localStorage.setItem(LS_KEY_PREFIX + conversationId, JSON.stringify(data));
+      } catch {
+        /* 存储满则放弃本地兜底；对话仍可在线进行 */
+      }
     }
   }
 }

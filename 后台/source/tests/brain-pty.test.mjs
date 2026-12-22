@@ -88,7 +88,7 @@ test("接线：run_command(interactive=true, pty=true) 一路传到宿主，降�
   assert.match(tools, /pty: \{ type: "boolean", description: "真终端/);
 
   const agent = await source("app/xiaoluo-brain/lib/brain/chat-agent.ts");
-  assert.match(agent, /startSession\(args\.command, \{ cwd: args\.cwd, pty: args\.pty \}\)/);
+  assert.match(agent, /startSession\(args\.command, \{ cwd: effectiveCwd, pty: args\.pty \}\)/);
   assert.match(agent, /【真终端不可用，已降级】/);
 
   const sandbox = await source("app/lib/brain-sandbox.ts");

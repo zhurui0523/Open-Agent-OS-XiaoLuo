@@ -5,6 +5,7 @@ import {
   requireWorkspaceAccess,
 } from "../../../lib/authorization";
 import { mysqlExecute, mysqlRows, mysqlTransaction } from "../../../lib/mysql";
+import { nextTaskTitle, normalizeTaskTitles } from "../../../lib/task-titles";
 
 interface ProjectRow extends RowDataPacket {
   id: string;
@@ -30,6 +31,7 @@ export async function GET(request: Request) {
       return Response.json({ error: "workspaceId 必填" }, { status: 400 });
     }
     await requireWorkspaceAccess(user.id, workspaceId, "view");
+    await normalizeTaskTitles(workspaceId);
     const projects = await mysqlRows<ProjectRow>(
       `SELECT
          id,
@@ -59,6 +61,7 @@ export async function POST(request: Request) {
       workspaceId?: string;
       name?: string;
       description?: string;
+      canvasTitle?: string;
     };
     if (!payload.workspaceId) {
       return Response.json({ error: "workspaceId 必填" }, { status: 400 });
@@ -67,7 +70,8 @@ export async function POST(request: Request) {
     const workspaceId = payload.workspaceId;
     const projectId = crypto.randomUUID();
     const canvasId = crypto.randomUUID();
-    const name = clean(payload.name, 160) || "新的项目";
+    const name = clean(payload.name, 160) || (await nextTaskTitle(workspaceId));
+    const canvasTitle = clean(payload.canvasTitle, 180) || name;
     await mysqlTransaction(async (connection) => {
       await connection.execute(
         `INSERT INTO xiaoluo_v2_projects
@@ -84,10 +88,11 @@ export async function POST(request: Request) {
       await connection.execute(
         `INSERT INTO xiaoluo_v2_canvases
           (id, project_id, title, viewport_json, created_by)
-         VALUES (?, ?, '灵境画布', ?, ?)`,
+         VALUES (?, ?, ?, ?, ?)`,
         [
           canvasId,
           projectId,
+          canvasTitle,
           JSON.stringify({ x: 0, y: 0, zoom: 100 }),
           user.id,
         ],
@@ -114,7 +119,23 @@ export async function PATCH(request: Request) {
     if (!payload.id || !payload.action) {
       return Response.json({ error: "项目参数无效" }, { status: 400 });
     }
-    await requireProjectAccess(user.id, payload.id, "manage");
+    if (payload.action === "restore") {
+      const [project] = await mysqlRows<
+        RowDataPacket & { workspaceId: string; status: string }
+      >(
+        `SELECT workspace_id AS workspaceId, status
+         FROM xiaoluo_v2_projects
+         WHERE id = ?
+         LIMIT 1`,
+        [payload.id],
+      );
+      if (!project) {
+        return Response.json({ error: "项目不存在" }, { status: 404 });
+      }
+      await requireWorkspaceAccess(user.id, project.workspaceId, "edit");
+    } else {
+      await requireProjectAccess(user.id, payload.id, "manage");
+    }
     if (payload.action === "update") {
       await mysqlExecute(
         `UPDATE xiaoluo_v2_projects
@@ -147,8 +168,56 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   try {
     const user = await requireUser(request);
-    const id = new URL(request.url).searchParams.get("id")?.trim();
+    const url = new URL(request.url);
+    const id = url.searchParams.get("id")?.trim();
+    const permanent = url.searchParams.get("permanent") === "1";
     if (!id) return Response.json({ error: "项目 ID 必填" }, { status: 400 });
+    if (permanent) {
+      const [project] = await mysqlRows<
+        RowDataPacket & { workspaceId: string; status: string }
+      >(
+        `SELECT workspace_id AS workspaceId, status
+         FROM xiaoluo_v2_projects
+         WHERE id = ?
+         LIMIT 1`,
+        [id],
+      );
+      if (!project) {
+        return Response.json({ error: "项目不存在" }, { status: 404 });
+      }
+      if (project.status !== "trashed") {
+        return Response.json(
+          { error: "只能彻底删除回收站中的工作任务" },
+          { status: 409 },
+        );
+      }
+      await requireWorkspaceAccess(user.id, project.workspaceId, "edit");
+      await mysqlExecute(`DELETE FROM xiaoluo_v2_projects WHERE id = ?`, [id]);
+      return Response.json({ ok: true, permanent: true });
+    }
+
+    const [existing] = await mysqlRows<
+      RowDataPacket & { workspaceId: string; status: string }
+    >(
+      `SELECT workspace_id AS workspaceId, status
+       FROM xiaoluo_v2_projects
+       WHERE id = ?
+       LIMIT 1`,
+      [id],
+    );
+    if (!existing) {
+      return Response.json({ error: "项目不存在" }, { status: 404 });
+    }
+    // 侧栏可能短暂保留已删除任务的旧条目；再次删除时按幂等成功处理，
+    // 让前端刷新列表后自动移除，而不是弹“没有权限”。
+    if (existing.status === "trashed") {
+      await requireWorkspaceAccess(user.id, existing.workspaceId, "edit");
+      return Response.json({
+        ok: true,
+        alreadyTrashed: true,
+        recoverableDays: 30,
+      });
+    }
     await requireProjectAccess(user.id, id, "manage");
     await mysqlExecute(
       `UPDATE xiaoluo_v2_projects

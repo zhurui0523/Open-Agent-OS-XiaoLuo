@@ -23,6 +23,7 @@ import { useAppDialog } from "./app-dialog";
 interface AccountCenterProps {
   user: AccountUser;
   onClose: () => void;
+  embedded?: boolean;
 }
 
 interface OrganizationMember {
@@ -83,7 +84,11 @@ function formatBytes(value: number) {
   return `${(value / 1024 ** 3).toFixed(1)} GB`;
 }
 
-export function AccountCenter({ user, onClose }: AccountCenterProps) {
+export function AccountCenter({
+  user,
+  onClose,
+  embedded = false,
+}: AccountCenterProps) {
   const dialog = useAppDialog();
   const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
   const [selectedOrganizationId, setSelectedOrganizationId] = useState("");
@@ -355,23 +360,33 @@ export function AccountCenter({ user, onClose }: AccountCenterProps) {
   );
 
   return (
-    <div className="account-center-backdrop" role="presentation" onMouseDown={onClose}>
+    <div
+      className={
+        embedded ? "account-center-embed-root" : "account-center-backdrop"
+      }
+      role="presentation"
+      onMouseDown={embedded ? undefined : onClose}
+    >
       <section
-        className="account-center"
-        role="dialog"
-        aria-modal="true"
+        className={
+          embedded ? "account-center account-center-embedded" : "account-center"
+        }
+        role={embedded ? undefined : "dialog"}
+        aria-modal={embedded ? undefined : true}
         aria-label="账户与企业管理"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <header>
-          <div>
-            <span className="eyebrow">ACCOUNT & ORGANIZATION</span>
-            <h2>账户与企业管理</h2>
-          </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="关闭">
-            <X size={18} />
-          </button>
-        </header>
+        {!embedded && (
+          <header>
+            <div>
+              <span className="eyebrow">ACCOUNT & ORGANIZATION</span>
+              <h2>账户与企业管理</h2>
+            </div>
+            <button type="button" className="icon-button" onClick={onClose} aria-label="关闭">
+              <X size={18} />
+            </button>
+          </header>
+        )}
 
         <div className="account-center-scroll">
           <section className="account-profile-card">

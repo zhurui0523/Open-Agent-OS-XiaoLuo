@@ -17,6 +17,8 @@ import type {
 } from "../xiaoluo-brain/lib/brain/types";
 
 const ROOT = path.join(process.cwd(), ".data", "brain-programs");
+const TRASH_ROOT = path.join(process.cwd(), ".data", "brain-programs-trash");
+const PROGRAM_TRASH_RETENTION_DAYS = 30;
 const MAX_FILES = 100;
 const MAX_TOTAL_CHARS = 5 * 1024 * 1024;
 
@@ -197,10 +199,147 @@ export async function renameProgram(
   return meta;
 }
 
-/** 删除程序（整个文件夹） */
+/** 删除程序（软删除：整个文件夹移动到程序回收站） */
 export async function removeProgram(owner: string, id: string): Promise<boolean> {
   if (!ID_PATTERN.test(id)) return false;
-  const dir = path.join(ownerDir(owner), id);
+  const src = path.join(ownerDir(owner), id);
+  const meta = await readMeta(src);
+  if (!meta) return false;
+  const trashDir = path.join(
+    TRASH_ROOT,
+    owner.replace(/[^A-Za-z0-9._-]/g, "_") || "anon",
+    id,
+  );
+  await fs.mkdir(path.dirname(trashDir), { recursive: true });
+  await fs.rm(trashDir, { recursive: true, force: true });
+  await fs.rename(src, trashDir);
+  await fs.writeFile(
+    path.join(trashDir, "trash.json"),
+    JSON.stringify({ deletedAt: new Date().toISOString() }),
+    "utf8",
+  );
+  return true;
+}
+
+export interface TrashedProgram extends ProgramMeta {
+  trashedAt: string;
+}
+
+/** 回收站中的程序列表（按删除时间倒序） */
+export async function listTrashedPrograms(
+  owner: string,
+): Promise<TrashedProgram[]> {
+  const base = path.join(
+    TRASH_ROOT,
+    owner.replace(/[^A-Za-z0-9._-]/g, "_") || "anon",
+  );
+  let entries;
+  try {
+    entries = await fs.readdir(base, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: TrashedProgram[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !ID_PATTERN.test(entry.name)) continue;
+    const dir = path.join(base, entry.name);
+    const meta = await readMeta(dir);
+    if (!meta) continue;
+    let trashedAt = "";
+    try {
+      const record = JSON.parse(
+        await fs.readFile(path.join(dir, "trash.json"), "utf8"),
+      ) as { deletedAt?: string };
+      trashedAt = record.deletedAt ?? "";
+    } catch {
+      try {
+        trashedAt = (await fs.stat(dir)).mtime.toISOString();
+      } catch {
+        /* 忽略无法读取的时间 */
+      }
+    }
+    out.push({ ...meta, trashedAt });
+  }
+  out.sort((a, b) => (a.trashedAt < b.trashedAt ? 1 : -1));
+  return out;
+}
+
+export async function restoreProgram(owner: string, id: string): Promise<boolean> {
+  if (!ID_PATTERN.test(id)) return false;
+  const src = path.join(
+    TRASH_ROOT,
+    owner.replace(/[^A-Za-z0-9._-]/g, "_") || "anon",
+    id,
+  );
+  const meta = await readMeta(src);
+  if (!meta) return false;
+  const dest = path.join(ownerDir(owner), id);
+  await fs.rm(dest, { recursive: true, force: true });
+  await fs.mkdir(path.dirname(dest), { recursive: true });
+  await fs.rename(src, dest);
+  await fs.rm(path.join(dest, "trash.json"), { force: true });
+  meta.updatedAt = new Date().toISOString();
+  await fs.writeFile(
+    path.join(dest, "meta.json"),
+    JSON.stringify(meta, null, 2),
+    "utf8",
+  );
+  return true;
+}
+
+export async function permanentlyRemoveProgram(
+  owner: string,
+  id: string,
+): Promise<boolean> {
+  if (!ID_PATTERN.test(id)) return false;
+  const dir = path.join(
+    TRASH_ROOT,
+    owner.replace(/[^A-Za-z0-9._-]/g, "_") || "anon",
+    id,
+  );
+  const meta = await readMeta(dir);
+  if (!meta) return false;
   await fs.rm(dir, { recursive: true, force: true });
   return true;
 }
+
+export async function purgeExpiredTrashedPrograms(owner: string) {
+  const base = path.join(
+    TRASH_ROOT,
+    owner.replace(/[^A-Za-z0-9._-]/g, "_") || "anon",
+  );
+  let entries;
+  try {
+    entries = await fs.readdir(base, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  const cutoff =
+    Date.now() - PROGRAM_TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1_000;
+  let purged = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !ID_PATTERN.test(entry.name)) continue;
+    const dir = path.join(base, entry.name);
+    let deletedAt = 0;
+    try {
+      const record = JSON.parse(
+        await fs.readFile(path.join(dir, "trash.json"), "utf8"),
+      ) as { deletedAt?: string };
+      deletedAt = record.deletedAt
+        ? new Date(record.deletedAt).getTime()
+        : 0;
+    } catch {
+      try {
+        deletedAt = (await fs.stat(dir)).mtime.getTime();
+      } catch {
+        continue;
+      }
+    }
+    if (Number.isFinite(deletedAt) && deletedAt > 0 && deletedAt <= cutoff) {
+      await fs.rm(dir, { recursive: true, force: true });
+      purged += 1;
+    }
+  }
+  return purged;
+}
+

@@ -1,0 +1,44 @@
+[
+  {
+    "name": "录制回放样例：澄清后补充并生成海报",
+    "turns": [
+      {
+        "user": "帮我做一张海报",
+        "planner": {
+          "interaction": "execute",
+          "confidence": 0.45,
+          "clarification": [
+            { "id": "audience", "field": "audience", "question": "海报给谁看？", "required": true }
+          ],
+          "tasks": [
+            { "id": "p1", "title": "海报生成", "capability": "标准图像生成", "kind": "image", "dependsOn": [] }
+          ]
+        }
+      },
+      {
+        "user": "给新客看，竖版",
+        "planner": {
+          "interaction": "execute",
+          "confidence": 0.88,
+          "goal": "为品牌新客制作一张竖版活动海报",
+          "deliverables": ["竖版活动海报 PNG"],
+          "constraints": ["竖版"],
+          "acceptance": [{ "text": "成品为竖版构图", "kind": "format" }],
+          "slots": [
+            { "field": "audience", "value": "新客", "source": "user", "confidence": 0.95, "required": true },
+            { "field": "format", "value": "竖版", "source": "user", "confidence": 0.95, "required": false }
+          ],
+          "tasks": [
+            { "id": "p1", "title": "海报生成", "capability": "标准图像生成", "kind": "image", "dependsOn": [] }
+          ]
+        }
+      }
+    ],
+    "expect": {
+      "clarifyTurns": [1],
+      "planTurns": [2],
+      "finalGoalIncludes": "竖版",
+      "finalSlots": { "audience": "新客", "format": "竖版" }
+    }
+  }
+]

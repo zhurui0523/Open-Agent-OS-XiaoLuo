@@ -329,7 +329,7 @@ export async function POST(request: Request) {
       version,
       name,
       entryPath,
-      message: "插件已成功安装到能力中心",
+      message: "插件已成功安装到应用中心",
     });
   } catch (error) {
     if (error instanceof Response) return error;

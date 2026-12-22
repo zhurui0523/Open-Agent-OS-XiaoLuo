@@ -100,7 +100,7 @@ export function ServerUrlQuick() {
     } catch (caught) {
       const msg = caught instanceof Error ? caught.message : "保存失败";
       if (msg === "BRIDGE_NOT_CALLABLE" || msg.includes("not a function")) {
-        setError("保存失败：当前客户端连接通道不可用，无法写入地址配置。若当前页面已来自你要连接的地址，无需保存、直接登录即可；如确需更换地址，请编辑 %APPDATA% 下「小逻Agent OS」目录中的 server-url.json 后重启客户端。");
+        setError("保存失败：当前客户端连接通道不可用，无法写入地址配置。若当前页面已来自你要连接的地址，无需保存、直接登录即可；如确需更换地址，请编辑 %APPDATA% 下「open AI agent OS」目录中的 server-url.json 后重启客户端。");
       } else {
         setError(msg);
       }

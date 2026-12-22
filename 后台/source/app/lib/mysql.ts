@@ -7,6 +7,13 @@ import type {
 import { createPool } from "mysql2/promise";
 import { serverRuntimeConfig } from "./server-runtime-config";
 
+const NODE_RUNTIME =
+  typeof process !== "undefined" && Boolean(process.versions?.node);
+
+const nodePoolGlobal = globalThis as typeof globalThis & {
+  __xiaoluoMysqlPool?: Pool;
+};
+
 function createMysqlPool() {
   const database = serverRuntimeConfig().database;
   if (database.driver !== "mysql") {
@@ -21,11 +28,11 @@ function createMysqlPool() {
     database: mysql.database,
     charset: "utf8mb4",
     dateStrings: true,
-    connectionLimit: 10,
+    connectionLimit: NODE_RUNTIME ? 20 : 10,
     // Cloudflare Workers bind network I/O to the request that created it.
     // Never retain idle MySQL sockets for reuse by a later request.
-    maxIdle: 0,
-    idleTimeout: 1_000,
+    maxIdle: NODE_RUNTIME ? 10 : 0,
+    idleTimeout: NODE_RUNTIME ? 30_000 : 1_000,
     enableKeepAlive: true,
     waitForConnections: true,
     queueLimit: 0,
@@ -42,18 +49,21 @@ function createMysqlPool() {
 }
 
 export async function getMysqlPool() {
-  // A process-global pool is unsafe in the Workers runtime: its sockets are
-  // created in one request context and throw when reused by another request.
-  // A fresh pool with maxIdle=0 keeps all I/O scoped to the current request.
+  if (NODE_RUNTIME) {
+    // 本地 / Node 部署复用进程级连接池，避免每请求建池耗尽 MySQL 连接。
+    nodePoolGlobal.__xiaoluoMysqlPool ??= createMysqlPool();
+    return nodePoolGlobal.__xiaoluoMysqlPool;
+  }
+  // Workers 运行时的 socket 绑定请求上下文，只能按请求新建池。
   return createMysqlPool();
 }
 
 async function withMysqlPool<T>(operation: (database: Pool) => Promise<T>) {
-  const database = createMysqlPool();
+  const database = await getMysqlPool();
   try {
     return await operation(database);
   } finally {
-    await database.end();
+    if (!NODE_RUNTIME) await database.end();
   }
 }
 

@@ -6,7 +6,6 @@
 
 import { and, eq } from "drizzle-orm";
 import { jsonError, requireUser } from "../../../../lib/auth";
-import { enforceRateLimit } from "../../../../lib/rate-limit";
 import { getDb } from "../../../../../db";
 import { assets, assetVersions } from "../../../../../db/schema";
 import { getFileBucket } from "../../../../lib/asset-kernel";
@@ -42,7 +41,10 @@ export async function POST(request: Request) {
     if (relPath.length > 1_000) {
       return Response.json({ error: "路径过长" }, { status: 400 });
     }
-    await enforceRateLimit({ subject: user.id, route: "brain:fs", max: 120, windowMs: 60_000 });
+    // 工作区文件口是本机 UI 的高频基础链路（目录刷新、导图读文件、
+    // 对话附件物化、产物预览都会调用）。按 IP/用户做 120 次/分钟的
+    // 限流会被正常 UI 自己打满，表现为“点一次也提示操作过于频繁”。
+    // 这里只保留登录态 + 工作区路径沙箱；限流留给真正昂贵的模型/联网接口。
     const mode = body.mode === "full" || body.mode === "auto" ? body.mode : undefined;
     if (action === "list") {
       const entries = await listSandboxDir(user.id, relPath, mode);

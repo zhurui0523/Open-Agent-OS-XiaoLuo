@@ -204,7 +204,9 @@ export function MarkdownLite({ text }: { text: string }) {
               >
                 {ordered ? `${idx + 1}.` : ""}
               </span>
-              <span>{renderInline(item, `l${key}-${idx}`)}</span>
+              <span style={{ minWidth: 0, overflowWrap: "anywhere", wordBreak: "break-word" }}>
+                {renderInline(item, `l${key}-${idx}`)}
+              </span>
             </div>
           ))}
         </div>,

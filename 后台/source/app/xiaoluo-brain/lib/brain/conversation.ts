@@ -62,5 +62,6 @@ export function buildForkSnapshot(
     ...(source.goal ? { goal: source.goal } : {}),
     ...(source.dirtyCodeFiles?.length ? { dirtyCodeFiles: source.dirtyCodeFiles } : {}),
     ...(source.readPaths?.length ? { readPaths: source.readPaths } : {}),
+    ...(source.codingSession ? { codingSession: source.codingSession } : {}),
   };
 }

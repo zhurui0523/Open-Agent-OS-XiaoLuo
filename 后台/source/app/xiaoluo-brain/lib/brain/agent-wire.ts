@@ -19,8 +19,10 @@
  * 内核只把声明过的口注册上去 —— 声明与注册同一份依据，不会注册一个必然失败的口。
  */
 
-import type { ChatUIEventMeta, ChatUIKind } from "./agent-ports";
-import type { AskUserAnswer, ChatMessage, CodeArtifact, McpToolInfo } from "./types";
+import type { ChatUIEventMeta, ChatUIKind, WorkTaskEvaluationOutcome } from "./agent-ports";
+import type { WorkGoalContract } from "../../../lib/work-goal-contract";
+import type { AskUserAnswer, ChatMessage, CodeArtifact, CodingSession, McpToolInfo } from "./types";
+import type { AgentGraphSnapshot } from "./agent-organization";
 import type { RuntimeToolCaps } from "./prompts";
 
 /** 线协议版本：两侧握手时带上，不兼容就当场报错，别让老客户端静默跑偏 */
@@ -32,6 +34,7 @@ export const JSONRPC_VERSION = "2.0";
 export type AgentThreadMethod =
   | "thread/start"
   | "thread/resume"
+  | "thread/revert"
   | "thread/fork"
   | "thread/read"
   | "thread/capabilities"
@@ -41,13 +44,29 @@ export type AgentThreadMethod =
 
 export type AgentTurnMethod = "turn/start" | "turn/steer" | "turn/answer" | "turn/interrupt";
 
+/**
+ * 生态能力面（8.6）：第二宿主不该只能开回合，还要能看见线程的技能、钩子、插件、
+ * 文件变化、消息条目与 goal。全部以 conversationId 为作用域；写操作只有 goal。
+ */
+export type AgentEcosystemMethod =
+  | "skills/list"
+  | "hooks/list"
+  | "plugins/list"
+  | "fs/watch"
+  | "thread/items/list"
+  | "thread/goal/get"
+  | "thread/goal/set"
+  | "thread/goal/clear"
+  | "agent/graph"
+  | "agent/messages";
+
 /** 审批应答：内核要执行需要批准的操作时先挂起，宿主决定后才继续（对应浏览器宿主的 confirm） */
 export type AgentApprovalMethod = "approval/decide";
 
 /** 反向工具应答：内核要用只有宿主才有的能力（画布节点、CDP、UIA…）时挂起，等宿主代跑结果 */
 export type AgentHostToolMethod = "tool/decide";
 
-export type AgentRpcMethod = AgentThreadMethod | AgentTurnMethod | AgentApprovalMethod | AgentHostToolMethod;
+export type AgentRpcMethod = AgentThreadMethod | AgentTurnMethod | AgentApprovalMethod | AgentHostToolMethod | AgentEcosystemMethod;
 
 export type AgentEventMethod =
   | "event/ui"
@@ -68,6 +87,10 @@ export interface AgentThreadSnapshot {
   goal: { goal: string; criteria: string; setAt: number } | null;
   dirtyCodeFiles: string[];
   readPaths: string[];
+  /** 编程会话：跨刷新保留仓库、已改文件、验收命令与最近验证 */
+  codingSession?: CodingSession | null;
+  /** 多 Agent 图/身份/消息板（8.5）：跨刷新保留分工与回填 */
+  agentGraph?: AgentGraphSnapshot | null;
 }
 
 // ---------- 请求参数 ----------
@@ -122,6 +145,15 @@ export interface ThreadResumeParams extends ThreadStartParams {
 }
 
 /**
+ * 回合回滚：宿主先把存档截断到第 toTurnId 轮之前，再让内核丢掉旧线程、
+ * 用这份截断后的快照重建。内核本身不读事件流，回滚的审计账在宿主侧。
+ */
+export interface ThreadRevertParams extends ThreadResumeParams {
+  /** 被回滚掉的第一个回合（保留 turnId < toTurnId 的内容） */
+  toTurnId: number;
+}
+
+/**
  * 分叉线程：源可以是内核里活着的线程（只给 fromConversationId），
  * 也可以是宿主手里的存档（再给 sourceSnapshot）——两条路都走 buildForkSnapshot。
  * 分支 id 由服务端生成（forkConversationId 的规则），宿主别自己拼，免得两条分支撞进同一份存档。
@@ -171,6 +203,10 @@ export interface TurnStartParams extends ThreadReadParams {
   text: string;
   attachments?: string[];
   images?: Array<{ mimeType: string; dataUrl: string }>;
+  /** ACP audio 块（data URL）：随 user 消息交给模型，走 OpenAI input_audio 线格式 */
+  audio?: Array<{ mimeType: string; dataUrl: string }>;
+  /** 普通工作任务的轻量目标合同：内核收尾时交给正式 Result Evaluator 验收并自动返工 */
+  workContract?: WorkGoalContract;
 }
 
 export interface TurnSteerParams extends ThreadReadParams {
@@ -228,6 +264,7 @@ export type HostToolPort =
   | "uia"
   | "ssh"
   | "deploy"
+  | "publishPlugin"
   | "mcp";
 
 export const HOST_TOOL_PORTS: readonly HostToolPort[] = [
@@ -238,6 +275,7 @@ export const HOST_TOOL_PORTS: readonly HostToolPort[] = [
   "uia",
   "ssh",
   "deploy",
+  "publishPlugin",
   "mcp",
 ];
 
@@ -312,6 +350,109 @@ export interface ThreadJournalEntry {
   note: string;
 }
 
+// ---------- 生态能力（8.6） ----------
+
+export interface EcosystemParams {
+  conversationId: string;
+}
+
+export interface SkillInfo {
+  name: string;
+  description: string;
+}
+
+export interface SkillsListResult {
+  conversationId: string;
+  skills: SkillInfo[];
+}
+
+/** hooks.toml 的一条规则：事件、工具、正则与命令原样给出，第二宿主自己决定怎么展示 */
+export interface HookInfo {
+  when: string;
+  tool?: string;
+  match?: string;
+  message?: string;
+  command?: string;
+}
+
+export interface HooksListResult {
+  conversationId: string;
+  hooks: HookInfo[];
+}
+
+export interface PluginInfo {
+  name: string;
+  version?: string;
+  description?: string;
+  skillCount: number;
+}
+
+export interface PluginsListResult {
+  conversationId: string;
+  plugins: PluginInfo[];
+}
+
+/** 文件变化轮询：给定路径列表与上次摘要，返回新增/修改/删除；摘要由内核给，宿主只回传 */
+export interface FsWatchParams extends EcosystemParams {
+  paths: string[];
+  /** 上次返回的 digests；不传则用内核记住的上一轮 */
+  since?: Record<string, string>;
+}
+
+export interface FsWatchChange {
+  path: string;
+  status: "added" | "changed" | "removed";
+  digest?: string;
+}
+
+export interface FsWatchResult {
+  conversationId: string;
+  changes: FsWatchChange[];
+  digests: Record<string, string>;
+}
+
+export interface ThreadItemsParams extends EcosystemParams {
+  limit?: number;
+}
+
+export interface ThreadItem {
+  index: number;
+  role: "user" | "assistant";
+  content: string;
+}
+
+export interface ThreadItemsResult {
+  conversationId: string;
+  items: ThreadItem[];
+}
+
+export type GoalState = { goal: string; criteria: string; setAt: number } | null;
+
+export interface ThreadGoalResult {
+  conversationId: string;
+  goal: GoalState;
+}
+
+export interface ThreadGoalSetParams extends EcosystemParams {
+  goal: string;
+  criteria?: string;
+}
+
+/** 多 Agent 图：根身份 + 子身份 + 节点 + 委派边 */
+export interface AgentGraphResult {
+  conversationId: string;
+  graph: AgentGraphSnapshot;
+}
+
+export interface AgentMessagesParams extends EcosystemParams {
+  limit?: number;
+}
+
+export interface AgentMessagesResult {
+  conversationId: string;
+  messages: AgentGraphSnapshot["messages"];
+}
+
 export interface TurnStartResult {
   conversationId: string;
   /** 本轮 id：事件流按它归组，turn/steer 之后仍是同一轮 */
@@ -355,6 +496,9 @@ export interface AgentTurnEvent extends AgentEventBase {
     interrupted?: boolean;
     stopped?: boolean;
     budgetExhausted?: boolean;
+    closedBy?: "soft";
+    progressed?: boolean;
+    workEvaluation?: WorkTaskEvaluationOutcome;
   };
 }
 

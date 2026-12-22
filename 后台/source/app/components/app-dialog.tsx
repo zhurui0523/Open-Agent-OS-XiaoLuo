@@ -164,7 +164,7 @@ export function AppDialogProvider({ children }: { children: ReactNode }) {
                 <DialogIcon tone={tone} />
               </span>
               <div>
-                <small>XIAOLUO NOTICE</small>
+                <small>OPEN AI AGENT OS</small>
                 <h2 id="app-dialog-title">{title}</h2>
               </div>
               <button

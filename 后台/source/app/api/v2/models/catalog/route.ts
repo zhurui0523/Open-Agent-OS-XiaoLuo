@@ -10,6 +10,7 @@ import {
   canAccessRegistryResource,
   modelAccessScope,
 } from "../../../../lib/registry-access";
+import { OFFICIAL_MODEL_WORKSPACE_ID } from "../../../../lib/official-models";
 
 function parseJson<T>(value: string, fallback: T) {
   try {
@@ -38,7 +39,12 @@ export async function GET(request: Request) {
         uiSchemaJson: modelConnections.uiSchemaJson,
       })
       .from(modelConnections)
-      .where(eq(modelConnections.workspaceId, workspaceId));
+      .where(
+        inArray(modelConnections.workspaceId, [
+          workspaceId,
+          OFFICIAL_MODEL_WORKSPACE_ID,
+        ]),
+      );
     const visibleConnectionIds = connections
       .filter((connection) =>
         canAccessRegistryResource({

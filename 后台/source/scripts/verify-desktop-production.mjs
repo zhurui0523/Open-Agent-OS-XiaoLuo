@@ -152,8 +152,8 @@ if (packageJson) {
   const build = packageJson.build ?? {};
   const packagedFiles = Array.isArray(build.files) ? build.files : [];
 
-  if (build.productName !== "小逻Agent OS") {
-    errors.push("安装包产品名必须为“小逻Agent OS”");
+  if (build.productName !== "open AI agent OS") {
+    errors.push("安装包产品名必须为“open AI agent OS”");
   }
   if (build.asar !== true) {
     errors.push("正式安装包必须启用 asar");

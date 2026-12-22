@@ -1,0 +1,22 @@
+{
+  "name": "@xiaoluo/agentos-sdk",
+  "version": "1.0.0",
+  "description": "Open AI Agent OS P7 TypeScript SDK",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "example": "node dist/examples/quickstart.js"
+  }
+}

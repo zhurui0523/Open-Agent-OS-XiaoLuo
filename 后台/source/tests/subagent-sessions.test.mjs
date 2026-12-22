@@ -41,7 +41,8 @@ test("子 Agent 只读：子线程的 fs 写入口直接抛错，且不带命令
   assert.match(agent, /const childPorts: ChatAgentPorts = \{[\s\S]{0,400}callLLM: ports\.callLLM/);
   const childBlock = agent.slice(agent.indexOf("const childPorts: ChatAgentPorts"), agent.indexOf("const child = new ChatAgent"));
   assert.ok(!/command:/.test(childBlock), "子 Agent 不该拿到命令口");
-  assert.ok(!/subagent:/.test(childBlock), "子 Agent 不该拿到 subagent 口");
+  assert.match(childBlock, /canNest/, "子 Agent 能否继续下派由 canNest 控制");
+  assert.match(agent, /maxDepth > currentDepth \+ 1/, "仅当剩余嵌套深度 > 1 时才给子 Agent 继续下派口，默认深度 1 仍不可递归");
   assert.match(agent, /6 \* 60_000/, "子 Agent 要有超时上限");
   assert.match(agent, /this\.usedTokens \+= outcome\.usedTokens/, "子 Agent 的 token 要计回父线程");
   assert.match(agent, /case "dispatch_subagent":/);
@@ -61,3 +62,4 @@ test("会话清单：无会话时给下一步动作，有会话时带退出码�
   assert.match(server, /async listSessions\(\)/);
   assert.match(server, /listBrainStdinSessions\(opts\.userId\)/);
 });
+

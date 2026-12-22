@@ -1,6 +1,6 @@
 "use client";
 
-import { AppWindow, Focus, Map as MapIcon, Minus, Plus } from "lucide-react";
+import { Focus, Map as MapIcon, MessageSquare, Minus, Plus } from "lucide-react";
 import { IconButton } from "./icon-button";
 
 interface ZoomControlsProps {
@@ -11,8 +11,8 @@ interface ZoomControlsProps {
   onReset: () => void;
   minimapOpen: boolean;
   onToggleMinimap: () => void;
-  brainDockOpen: boolean;
-  onToggleBrainDock: () => void;
+  consoleOpen: boolean;
+  onOpenConsole: () => void;
 }
 
 export function ZoomControls({
@@ -23,25 +23,25 @@ export function ZoomControls({
   onReset,
   minimapOpen,
   onToggleMinimap,
-  brainDockOpen,
-  onToggleBrainDock,
+  consoleOpen,
+  onOpenConsole,
 }: ZoomControlsProps) {
   return (
     <div className="zoom-controls" aria-label="无限画布缩放控制">
+      {!consoleOpen && (
+        <>
+          <IconButton label="打开对话器" onClick={onOpenConsole}>
+            <MessageSquare size={16} />
+          </IconButton>
+          <span className="tool-separator" />
+        </>
+      )}
       <IconButton
         label={minimapOpen ? "收起地图导航" : "展开地图导航"}
         active={minimapOpen}
         onClick={onToggleMinimap}
       >
         <MapIcon size={16} />
-      </IconButton>
-      <span className="tool-separator" />
-      <IconButton
-        label={brainDockOpen ? "收起小逻结果面板" : "查看小逻结果面板"}
-        active={brainDockOpen}
-        onClick={onToggleBrainDock}
-      >
-        <AppWindow size={16} />
       </IconButton>
       <span className="tool-separator" />
       <IconButton label="适配所有节点" onClick={onFit}>

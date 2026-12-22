@@ -10,7 +10,7 @@ import {
   installSkillFromMarket,
   listSkillMarket,
   readSkillListingContent,
-} from "../../../../lib/brain-sandbox";
+} from "../../../../lib/skill-market";
 
 export async function GET(request: Request) {
   try {

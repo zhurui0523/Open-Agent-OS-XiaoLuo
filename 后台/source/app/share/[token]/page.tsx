@@ -44,7 +44,7 @@ export default function SharedCanvasPage({
   return (
     <main className="shared-canvas-page">
       <header>
-        <span>小逻Agent OS · {mode === "workflow" ? "Workflow 模板" : "只读画布"}</span>
+        <span>open AI agent OS · {mode === "workflow" ? "Workflow 模板" : "只读画布"}</span>
         <h1>{graph.title}</h1>
         <p>{graph.projectName} · revision {graph.revision}</p>
       </header>

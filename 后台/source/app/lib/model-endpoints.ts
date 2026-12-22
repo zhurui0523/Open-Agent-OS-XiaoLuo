@@ -24,11 +24,15 @@ export function modelEndpointKind(raw: string): ModelEndpointKind {  let pathnam
   return "custom";
 }
 
-/** 对话可用端点：仅 OpenAI chat/completions 与 Anthropic messages（其余是生成/专用端点） */
+/** 对话可用端点：OpenAI chat/completions、Anthropic messages 与 Gemini generateContent */
 export function isChatEndpointKind(raw: string): boolean {
   if (!raw?.trim()) return true; // 未填端点按默认 chat 兼容处理
   const kind = modelEndpointKind(raw);
-  return kind === "chat-completions" || kind === "messages";
+  return (
+    kind === "chat-completions" ||
+    kind === "messages" ||
+    kind === "gemini-generate-content"
+  );
 }
 
 export function resolveModelApiEndpoint(

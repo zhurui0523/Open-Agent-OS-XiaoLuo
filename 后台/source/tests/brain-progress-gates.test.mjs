@@ -44,16 +44,20 @@ test("an empty-handed turn is blocked before closing instead of ending the turn"
   // 触发条件：本轮/上轮清单还没做完，或老板这句话在要产物
   assert.match(chatAgent, /const wantsArtifact = looksLikeBuildRequest\(userText\);/);
   assert.match(chatAgent, /if \(pending\.length === 0 && !wantsArtifact\) return false;/);
-  // 每轮最多拦一次，且必须给老板看得见的一行状态
-  assert.match(chatAgent, /if \(this\.progressGateUsed \|\| this\.aborted\) return false;/);
-  assert.match(chatAgent, /this\.progressGateUsed = true;/);
+  // 每轮最多拦两次：第一次只说不做后，再给一次真正动手的机会；两次都没动作才收口
+  assert.match(chatAgent, /if \(this\.progressGateAttempts >= 2 \|\| this\.aborted\) return false;/);
+  assert.match(chatAgent, /this\.progressGateAttempts \+= 1;/);
   assert.match(chatAgent, /收尾前强制动手闸/);
+  // 旧清单不能把已经完整回答的轮次再拽回去，避免产出第二份重复回答
+  assert.match(chatAgent, /this\.isSubstantiveAnswer\(assistantText\)/);
+  assert.match(chatAgent, /this\.progressGatePending = true;/);
+  assert.match(chatAgent, /连续两次强制续跑仍未调用工具，丢弃重复回答并结束本轮/);
   // 预算/步数不足时放行但 journal 留痕，不能把轮次憋死
   assert.match(chatAgent, /空手收尾放行（预算\/步数不足）/);
   // 出口顺序：截断 → 改完必跑 → 空手，三闸都在 applyClosingCheck 之前
   assert.match(
     chatAgent,
-    /if \(this\.enforceTruncationResume\(resp\.finishReason, step\)\) continue;[\s\S]{0,400}?if \(this\.enforceVerifyGate\(step\)\) continue;[\s\S]{0,200}?if \(this\.enforceProgressGate\(step, text\)\) continue;[\s\S]{0,200}?const finalContent = this\.applyClosingCheck/,
+    /if \(this\.enforceTruncationResume\(resp\.finishReason, step\)\) continue;[\s\S]{0,400}?if \(this\.enforceVerifyGate\(step\)\) continue;[\s\S]{0,200}?if \(this\.enforceProgressGate\(step, text, resp\.content\)\) continue;[\s\S]{0,200}?const finalContent = this\.applyClosingCheck/,
   );
 });
 
@@ -63,7 +67,7 @@ test("the task checklist is kept on the agent so the gate can see unfinished ste
   assert.match(chatAgent, /this\.planTodos = todos\.map\(\(t\) => \(\{ content: t\.content, status: t\.status \}\)\);/);
   assert.match(chatAgent, /this\.planTodosTurnId = this\.turnId;/);
   // 轮首重置计数，且清单只宽限一轮：换了话题老清单不该把新轮次拽回去续跑
-  assert.match(chatAgent, /this\.turnToolCalls = 0;\n\s*this\.progressGateUsed = false;/);
+  assert.match(chatAgent, /this\.turnToolCalls = 0;\n\s*this\.progressGateUsed = false;\n\s*this\.progressGateAttempts = 0;/);
   assert.match(chatAgent, /if \(this\.planTodosTurnId !== this\.turnId && this\.planTodosTurnId !== this\.turnId - 1\) this\.planTodos = \[\];/);
 });
 

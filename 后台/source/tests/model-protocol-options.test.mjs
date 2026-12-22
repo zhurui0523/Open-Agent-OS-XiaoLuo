@@ -17,6 +17,7 @@ test("text models only show text-compatible protocols", () => {
     "openai-compatible",
     "anthropic-compatible",
     "gemini",
+    "doc-rest",
   ]);
   assert.equal(valuesFor("text").includes("openai-responses"), false);
   assert.equal(valuesFor("text").includes("ark"), false);
@@ -24,7 +25,13 @@ test("text models only show text-compatible protocols", () => {
 });
 
 test("image models hide text-only and video-only protocols", () => {
-  assert.deepEqual(valuesFor("image"), ["gemini", "dall-e-3", "runninghub-rh-image-2", "runninghub-nano-banana-2"]);
+  assert.deepEqual(valuesFor("image"), [
+    "gemini",
+    "dall-e-3",
+    "runninghub-rh-image-2",
+    "runninghub-nano-banana-2",
+    "doc-rest",
+  ]);
 });
 
 test("video models show the supported RunningHub providers", () => {
@@ -35,11 +42,12 @@ test("video models show the supported RunningHub providers", () => {
     "runninghub-seedance",
     "runninghub-muse-video-economy",
     "runninghub-wan-3-prime",
+    "doc-rest",
   ]);
 });
 
 test("audio models show the RunningHub music provider", () => {
-  assert.deepEqual(valuesFor("audio"), ["runninghub-suno-v5"]);
+  assert.deepEqual(valuesFor("audio"), ["runninghub-suno-v5", "doc-rest"]);
   assert.equal(defaultProtocolForModelType("audio"), "runninghub-suno-v5");
 });
 

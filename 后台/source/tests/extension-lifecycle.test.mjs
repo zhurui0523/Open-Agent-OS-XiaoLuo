@@ -43,12 +43,12 @@ test("enforces private and shared Skill scopes for administrators and users", as
   assert.match(marketplace, /JSON_UNQUOTE\(JSON_EXTRACT/);
   assert.match(router, /isAccessible/);
   assert.match(settings, /使用权限/);
-  assert.match(capabilities, /可用 Skill/);
-  assert.match(capabilities, /私有 Skill/);
-  assert.match(capabilities, /共享 Skill/);
-  assert.match(capabilities, /系统管理员发布的/);
-  assert.match(capabilities, /供所有用户添加/);
-  assert.match(capabilities, /所有用户可见并可添加/);
+  assert.match(capabilities, /"已安装"/);
+  assert.match(capabilities, /Skill 商城/);
+  assert.doesNotMatch(capabilities, /category === "skill" \? "私有 Skill"/);
+  assert.match(capabilities, /仅自己可见/);
+  assert.match(capabilities, /添加到可用 Skill/);
+  assert.match(capabilities, /已添加/);
 });
 
 test("shows personal modality usage and OSS storage percentage", async () => {

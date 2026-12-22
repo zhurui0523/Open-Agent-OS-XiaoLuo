@@ -16,6 +16,8 @@ import type {
   DesktopOperateArgs,
   GenerateMediaArgs,
   OperateUiArgs,
+  PublishPluginArgs,
+  PublishPluginResult,
   SshExecArgs,
   WebOperateArgs,
   WebRecordArgs,
@@ -39,6 +41,8 @@ export interface HostAdapters {
   ssh?: SshPort;
   /** 本机落盘口（deploy_program；缺省则工具不注册） */
   deployProgram?(artifact: CodeArtifact, name?: string): Promise<DeployProgramResult>;
+  /** 发布插件到插件台（publish_plugin；宿主实现才注册，参数里带最近一次代码产物） */
+  publishPlugin?(req: PublishPluginArgs & { artifact: CodeArtifact }): Promise<PublishPluginResult>;
   /** MCP 外部工具（可选：mcp__<server>__<tool> 动态注册，清单交上去才有工具） */
   mcp?: McpPort;
   /**
@@ -66,6 +70,7 @@ export function declaredHostTools(adapters: HostAdapters, gateOpen = true): Host
   if (adapters.uia) ports.push("uia");
   if (adapters.ssh) ports.push("ssh");
   if (adapters.deployProgram) ports.push("deploy");
+  if (adapters.publishPlugin) ports.push("publishPlugin");
   if (adapters.mcp?.tools.length) ports.push("mcp");
   return gateOpen ? ports : ports.filter((p) => !GATED_HOST_PORTS.includes(p));
 }
@@ -166,8 +171,19 @@ export async function runHostTool(adapters: HostAdapters, event: AgentHostToolEv
     case "deploy":
       if (!adapters.deployProgram) throw notSupported(event);
       return await adapters.deployProgram(a0 as CodeArtifact, a1 as string | undefined);
+    case "publishPlugin":
+      if (!adapters.publishPlugin) throw notSupported(event);
+      return await adapters.publishPlugin(a0 as PublishPluginArgs & { artifact: CodeArtifact });
     case "mcp":
       if (!adapters.mcp) throw notSupported(event);
+      if (event.call === "listResources") {
+        if (!adapters.mcp.listResources) throw notSupported(event);
+        return await adapters.mcp.listResources();
+      }
+      if (event.call === "readResource") {
+        if (!adapters.mcp.readResource) throw notSupported(event);
+        return await adapters.mcp.readResource(a0 as string, a1 as string | undefined);
+      }
       return await adapters.mcp.callTool(a0 as string, (a1 ?? {}) as Record<string, unknown>);
     default:
       throw notSupported(event);

@@ -175,6 +175,27 @@ test("persists custom Skill and model schemas across registry and runtime", asyn
   assert.match(executors, /\.\.\.modelParameters/);
 });
 
+test("treats text models as document-capable for canvas and registry", async () => {
+  const { modelMatchesCapability } = await import(
+    "../app/lib/capability-sync.ts"
+  );
+  const textModel = {
+    id: "text_only",
+    modalities: ["text"],
+    enabled: true,
+    priority: 1,
+  };
+  const imageModel = {
+    id: "image_only",
+    modalities: ["image"],
+    enabled: true,
+    priority: 1,
+  };
+  assert.equal(modelMatchesCapability(textModel, null, "document"), true);
+  assert.equal(modelMatchesCapability(imageModel, null, "document"), false);
+  assert.equal(modelMatchesCapability(textModel, null, "image"), false);
+});
+
 test("runs the selected model directly when Skill is set to none", async () => {
   const {
     hasSelectedSkillCapability,
@@ -197,6 +218,26 @@ test("runs the selected model directly when Skill is set to none", async () => {
         modalitiesJson: JSON.stringify(["image"]),
       },
       "image",
+    ),
+  );
+  assert.doesNotThrow(() =>
+    validateRuntimeModel(
+      undefined,
+      {
+        enabled: true,
+        modalitiesJson: JSON.stringify(["text"]),
+      },
+      "document",
+    ),
+  );
+  assert.throws(() =>
+    validateRuntimeModel(
+      undefined,
+      {
+        enabled: true,
+        modalitiesJson: JSON.stringify(["image"]),
+      },
+      "document",
     ),
   );
   assert.match(runRoute, /\.filter\(hasSelectedSkillCapability\)/);

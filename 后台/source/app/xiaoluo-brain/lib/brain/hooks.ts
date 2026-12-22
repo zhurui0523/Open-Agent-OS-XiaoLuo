@@ -150,3 +150,41 @@ export function fillCommand(template: string, vars: Record<string, string | unde
   }
   return out;
 }
+
+/**
+ * P1-9：把 Package Manifest / Skill 声明的 hooks 归一成 HookRule[]。
+ * 兼容两种写法：{event, tool, match, command, message} 或老式 {when, ...}；
+ * 未知事件、缺 command 的条目直接丢弃（坏声明只影响自己，不影响宿主）。
+ */
+export function normalizeManifestHooks(raw: unknown): HookRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HookRule[] = [];
+  for (const item of raw.slice(0, 20)) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    const rawEvent =
+      typeof record.event === "string"
+        ? record.event
+        : typeof record.when === "string"
+          ? record.when
+          : undefined;
+    const event = normalizeEvent(rawEvent);
+    const command = typeof record.command === "string" ? record.command.trim().slice(0, 500) : "";
+    if (!event || !command) continue;
+    const tool = typeof record.tool === "string" ? record.tool.trim().slice(0, 80) : "";
+    const match = typeof record.match === "string" ? record.match.trim().slice(0, 200) : "";
+    const message = typeof record.message === "string" ? record.message.trim().slice(0, 300) : "";
+    // when 为空时 normalizeEvent 默认为 pre，但 Manifest 条目必须显式声明事件；
+    // 只有传了 event/when 且不是空串才接受，避免坏条目静默变成 pre 拦截。
+    const declared = String(record.event ?? record.when ?? "").trim();
+    if (!declared) continue;
+    out.push({
+      when: event,
+      command,
+      ...(tool ? { tool } : {}),
+      ...(match ? { match } : {}),
+      ...(message ? { message } : {}),
+    });
+  }
+  return out;
+}

@@ -38,7 +38,16 @@ import {
   type ThreadHandleResult,
   type ThreadJournalEntry,
   type ThreadReadResult,
+  type FsWatchResult,
+  type HooksListResult,
+  type PluginsListResult,
+  type SkillsListResult,
+  type ThreadGoalResult,
+  type ThreadItemsResult,
+  type AgentGraphResult,
+  type AgentMessagesResult,
   type ThreadResumeParams,
+  type ThreadRevertParams,
   type ThreadStartParams,
   type TurnStartParams,
   type TurnStartResult,
@@ -101,6 +110,22 @@ export interface AgentTurnOutcome {
   interrupted?: boolean;
   stopped?: boolean;
   budgetExhausted?: boolean;
+  /** 软收尾：步数到顶，但本轮确实有工具/产物进展 */
+  closedBy?: "soft";
+  /** 本轮是否有可验证进展；false 时宿主不要自动续跑，避免空转 */
+  progressed?: boolean;
+  /** 普通工作任务合同验收结果（带合同才有） */
+  workEvaluation?: WireWorkEvaluation;
+}
+
+export interface WireWorkEvaluation {
+  passed: boolean;
+  total: number;
+  passedCount: number;
+  verdict: string;
+  reworkRounds: number;
+  unavailable?: string;
+  failed: Array<{ text: string; reason: string; via?: "deterministic" | "model" }>;
 }
 
 export interface WatchHandle {
@@ -168,6 +193,10 @@ export class AgentClient {
     return this.call<ThreadHandleResult>("thread/resume", { ...this.hostDecl(), ...params });
   }
 
+  threadRevert(params: ThreadRevertParams): Promise<ThreadHandleResult> {
+    return this.call<ThreadHandleResult>("thread/revert", { ...this.hostDecl(), ...params });
+  }
+
   threadFork(params: ThreadForkParams): Promise<ThreadForkResult> {
     return this.call<ThreadForkResult>("thread/fork", { ...this.hostDecl(), ...params });
   }
@@ -199,6 +228,48 @@ export class AgentClient {
 
   threadJournal(conversationId: string, limit = 12): Promise<{ entries: ThreadJournalEntry[] }> {
     return this.call("thread/journal", { conversationId, limit });
+  }
+
+  // ---------- 生态能力（8.6） ----------
+
+  skillsList(conversationId: string): Promise<SkillsListResult> {
+    return this.call("skills/list", { conversationId });
+  }
+
+  hooksList(conversationId: string): Promise<HooksListResult> {
+    return this.call("hooks/list", { conversationId });
+  }
+
+  pluginsList(conversationId: string): Promise<PluginsListResult> {
+    return this.call("plugins/list", { conversationId });
+  }
+
+  fsWatch(conversationId: string, paths: string[], since?: Record<string, string>): Promise<FsWatchResult> {
+    return this.call("fs/watch", { conversationId, paths, ...(since ? { since } : {}) });
+  }
+
+  threadItems(conversationId: string, limit = 50): Promise<ThreadItemsResult> {
+    return this.call("thread/items/list", { conversationId, limit });
+  }
+
+  threadGoalGet(conversationId: string): Promise<ThreadGoalResult> {
+    return this.call("thread/goal/get", { conversationId });
+  }
+
+  threadGoalSet(conversationId: string, goal: string, criteria = ""): Promise<ThreadGoalResult> {
+    return this.call("thread/goal/set", { conversationId, goal, criteria });
+  }
+
+  threadGoalClear(conversationId: string): Promise<ThreadGoalResult> {
+    return this.call("thread/goal/clear", { conversationId });
+  }
+
+  agentGraph(conversationId: string): Promise<AgentGraphResult> {
+    return this.call("agent/graph", { conversationId });
+  }
+
+  agentMessages(conversationId: string, limit = 20): Promise<AgentMessagesResult> {
+    return this.call("agent/messages", { conversationId, limit });
   }
 
   // ---------- turn/* ----------

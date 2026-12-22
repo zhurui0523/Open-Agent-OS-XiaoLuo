@@ -20,6 +20,9 @@ import type {
   InstalledPackage,
   IntentPlan,
   KernelNodeOutput,
+  WishSpec,
+  WishAcceptanceItem,
+  WishTeam,
   MediaPluginType,
   ModelProviderTemplate,
   ModelConnectionDraft,
@@ -33,6 +36,10 @@ import type {
   UserPreferences,
 } from "../types";
 import { messageTime } from "../lib/intent-plan";
+import {
+  rebuildContractPrompt,
+  type RebuildOutputContract,
+} from "../lib/rebuild-contracts";
 import { createRuntimeId } from "../lib/runtime-id";
 import {
   compatibleInputPorts,
@@ -88,6 +95,8 @@ type NodePreset = Partial<
 interface ActiveKernelRun {
   id: string;
   targetNodeId?: string;
+  /** 本轮占用的结果占位卡片；同一节点多轮并发时靠它避免两轮抢同一张卡 */
+  resultNodeId?: string;
   status: RunState;
   paused: boolean;
   canceled: boolean;
@@ -114,6 +123,19 @@ interface CanvasDraftRecord {
   payload: CanvasSavePayload;
   snapshotKey: string;
   updatedAt: number;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  canvasId?: string;
+  canvasTitle?: string;
+  projectId?: string;
+  projectName?: string;
+  projectUpdatedAt?: string;
 }
 
 function canvasDraftKey(canvasId: string) {
@@ -210,9 +232,61 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return payload;
 }
 
+/** 从消息 metadataJson.team 解析团队卡数据（缺字段时返回 undefined，不影响普通消息） */
+function parseTeamMetadata(value: unknown): WishTeam | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.members)) return undefined;
+  const members = raw.members
+    .filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === "object",
+    )
+    .map((item) => ({
+      position: String(item.position ?? item.name ?? ""),
+      name: String(item.name ?? ""),
+      ...(typeof item.kind === "string" ? { kind: item.kind } : {}),
+      ...(typeof item.role === "string" ? { role: item.role } : {}),
+      ...(typeof item.origin === "string" ? { origin: item.origin } : {}),
+      ...(typeof item.responsibility === "string"
+        ? { responsibility: item.responsibility }
+        : {}),
+      ...(typeof item.packageId === "string" ? { packageId: item.packageId } : {}),
+      ...(typeof item.capabilityId === "string"
+        ? { capabilityId: item.capabilityId }
+        : {}),
+      ...(item.authoring && typeof item.authoring === "object"
+        ? {
+            authoring: item.authoring as NonNullable<
+              WishTeam["members"][number]["authoring"]
+            >,
+          }
+        : {}),
+      ...(typeof item.error === "string" ? { error: item.error } : {}),
+    }))
+    .filter((member) => member.name || member.position);
+  if (!members.length) return undefined;
+  return {
+    company: String(raw.company ?? ""),
+    ...(Array.isArray(raw.workflow)
+      ? { workflow: raw.workflow.map((step) => String(step)).filter(Boolean) }
+      : {}),
+    members,
+    ...(Array.isArray(raw.completionCriteria)
+      ? {
+          completionCriteria: raw.completionCriteria
+            .map((item) => String(item))
+            .filter(Boolean),
+        }
+      : {}),
+    created: Number(raw.created ?? 0) || 0,
+    reused: Number(raw.reused ?? 0) || 0,
+  };
+}
+
 export function useIntentOS() {
   const dialog = useAppDialog();
-  const [view, setView] = useState<AppView>("canvas");
+  const [view, setView] = useState<AppView>("brain");
   const [nodes, setNodes] = useState<CanvasNode[]>([]);
   const [edges, setEdges] = useState<CanvasEdge[]>([]);
   const [groups, setGroups] = useState<CanvasGroup[]>([]);
@@ -250,7 +324,7 @@ export function useIntentOS() {
     zoom: DEFAULT_CANVAS_ZOOM,
   });
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleOpen, setConsoleOpen] = useState(true);
   const [activeTool, setActiveTool] = useState("select");
   const [arrangeMode, setArrangeMode] = useState<"free" | "time" | "type">(
     "free",
@@ -258,6 +332,8 @@ export function useIntentOS() {
   const [zoom, setZoom] = useState(DEFAULT_CANVAS_ZOOM);
   const [runState, setRunState] = useState<RunState>("ready");
   const [planApplied, setPlanApplied] = useState(false);
+  /** 愿望单（交付物 / 约束 / 验收标准）：确认计划时记住，启动运行时随 run 下发给 Result Evaluator */
+  const wishSpecRef = useRef<WishSpec | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences>({
     canvasBackground: "day",
     gesturePreset: "figma",
@@ -270,13 +346,9 @@ export function useIntentOS() {
   const [plan, setPlan] = useState<IntentPlan | null>(null);
   const [activePlanId, setActivePlanId] = useState("");
   const [conversationId, setConversationId] = useState("");
-  const [conversationHistory, setConversationHistory] = useState<Array<{
-    id: string;
-    title: string;
-    status: string;
-    createdAt: string;
-    updatedAt: string;
-  }>>([]);
+  const [conversationHistory, setConversationHistory] = useState<
+    ConversationSummary[]
+  >([]);
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: "msg_welcome",
@@ -434,22 +506,35 @@ export function useIntentOS() {
     await setActiveCanvasId(payload.canvases[0].id);
   }
 
-  async function createProject() {
-    const name = (
-      await dialog.prompt("为新项目设置一个名称。", {
-        title: "新建项目",
-        inputLabel: "项目名称",
-        defaultValue: "新的项目",
-        confirmText: "创建项目",
-      })
-    )?.trim();
-    if (!name) return;
+  async function createProject(
+    name?: string,
+    canvasTitle?: string,
+    autoName = false,
+  ) {
+    const requestedName = name?.trim();
+    let resolvedName = requestedName ?? "";
+    if (!resolvedName && !autoName) {
+      resolvedName =
+        (
+          await dialog.prompt("为新项目设置一个名称。", {
+            title: "新建项目",
+            inputLabel: "项目名称",
+            defaultValue: "新的项目",
+            confirmText: "创建项目",
+          })
+        )?.trim() ?? "";
+    }
+    if (!resolvedName && !autoName) return null;
     const payload = await requestJson<{
       project: { id: string; name: string };
       canvasId: string;
     }>("/api/v2/projects", {
       method: "POST",
-      body: JSON.stringify({ workspaceId, name }),
+      body: JSON.stringify({
+        workspaceId,
+        ...(resolvedName ? { name: resolvedName } : {}),
+        ...(canvasTitle ? { canvasTitle } : {}),
+      }),
     });
     const list = await requestJson<{ projects: ProjectSummary[] }>(
       `/api/v2/projects?workspaceId=${encodeURIComponent(workspaceId)}`,
@@ -462,6 +547,29 @@ export function useIntentOS() {
     );
     setCanvases(canvasesPayload.canvases);
     await setActiveCanvasId(payload.canvasId);
+    return payload;
+  }
+
+  /** 新建工作任务：新建一个独立项目 + 一张空白画布，并准备一条空白对话 */
+  async function createTaskWorkspace(name?: string) {
+    const payload = await createProject(name, undefined, !name?.trim());
+    if (!payload) return null;
+    const taskTitle = payload.project.name;
+    const created = await requestJson<{ conversation?: { id: string } }>(
+      "/api/v2/intent/conversations",
+      {
+        method: "POST",
+        body: JSON.stringify({ canvasId: payload.canvasId, title: taskTitle }),
+      },
+    );
+    setConversationId(created.conversation?.id ?? "");
+    setMessages([]);
+    setPlan(null);
+    setActivePlanId("");
+    setPlanApplied(false);
+    setRunState("ready");
+    await fetchConversationHistory(payload.canvasId);
+    return payload.canvasId;
   }
 
   async function renameProject(id: string) {
@@ -540,7 +648,9 @@ export function useIntentOS() {
           currentModel &&
           modelMatchesCapability(currentModel, capability, node.kind)
             ? currentModel
-            : preferredModel(models, capability, node.kind);
+            : (preferredModel(models, capability, node.kind) ??
+              models.find((item) => item.state === "healthy") ??
+              models[0]);
         const modelId =
           capability?.executionMode === "remote"
             ? "skill-runtime"
@@ -592,6 +702,15 @@ export function useIntentOS() {
     const timer = setTimeout(() => void refreshRegistry(), 0);
     return () => clearTimeout(timer);
   }, [refreshRegistry, workspaceId]);
+
+  useEffect(() => {
+    const onRegistryChanged = () => {
+      void refreshRegistry();
+    };
+    window.addEventListener("xiaoluo:registry-changed", onRegistryChanged);
+    return () =>
+      window.removeEventListener("xiaoluo:registry-changed", onRegistryChanged);
+  }, [refreshRegistry]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadCanvasHome(), 0);
@@ -987,7 +1106,7 @@ export function useIntentOS() {
     )
       .then((state) => {
         if (disposed) return;
-        // 每个画布的对话器独立：无会话时清空会话 id，避免新画布消息写入旧会话
+        // 同一任务（项目）下的画布共享同一条对话，切画布时恢复同一份消息
         setConversationId(state.conversation?.id ?? "");
         const restored = state.messages
           .filter(
@@ -1001,6 +1120,7 @@ export function useIntentOS() {
             let resultNodeId: string | undefined;
             let resultKind: ChatMessage["resultKind"];
             let resultAssetUrl: string | undefined;
+            let team: WishTeam | undefined;
             try {
               const metadata = JSON.parse(message.metadataJson) as {
                 attachments?: ChatAttachment[];
@@ -1008,6 +1128,7 @@ export function useIntentOS() {
                 resultNodeId?: string;
                 resultKind?: string;
                 resultAssetUrl?: string;
+                team?: unknown;
               };
               if (Array.isArray(metadata.attachments)) {
                 attachments = metadata.attachments;
@@ -1024,6 +1145,7 @@ export function useIntentOS() {
               if (typeof metadata.resultAssetUrl === "string" && metadata.resultAssetUrl) {
                 resultAssetUrl = metadata.resultAssetUrl;
               }
+              team = parseTeamMetadata(metadata.team);
             } catch {
               attachments = [];
             }
@@ -1038,10 +1160,10 @@ export function useIntentOS() {
               ...(resultNodeId ? { resultNodeId } : {}),
               ...(resultKind ? { resultKind } : {}),
               ...(resultAssetUrl ? { resultAssetUrl } : {}),
+              ...(team ? { team } : {}),
             };
           });
-        // 每个画布的对话器独立：切换画布时无条件替换消息（空画布即清空旧消息），
-        // 并复位运行/计划状态，避免上一个画布的对话残留
+        // 任务级对话：切换画布仍读取同一会话，消息、计划、运行状态随对话一起恢复
         setMessages(restored);
         setPlanApplied(false);
         setRunState("ready");
@@ -1338,9 +1460,10 @@ export function useIntentOS() {
             source: "asset-kernel",
             assetId: attachment.id,
             assetUri: attachment.uri,
-            assetContentUrl:
+            assetContentUrl: absoluteAssetContentUrl(
               attachment.previewUrl ??
-              `/api/v2/files/content?assetId=${encodeURIComponent(attachment.id)}`,
+                `/api/v2/files/content?assetId=${encodeURIComponent(attachment.id)}`,
+            ),
             fileName: attachment.name,
             mimeType: attachment.mimeType,
             sourceType: "intent-attachment",
@@ -1831,6 +1954,42 @@ export function useIntentOS() {
     }
   }
 
+  /** 删除整个工作任务：项目软删除，画布与对话随任务一起从列表移除 */
+  async function deleteTask(task: ConversationSummary) {
+    const targetProjectId = task.projectId;
+    if (!targetProjectId) {
+      await deleteConversation(task.id);
+      return;
+    }
+    const remainingTasks = conversationHistory.filter(
+      (item) => item.projectId && item.projectId !== targetProjectId,
+    );
+    if (targetProjectId === projectId && remainingTasks.length === 0) {
+      throw new Error("至少保留一个工作任务");
+    }
+    await requestJson(
+      `/api/v2/projects?id=${encodeURIComponent(targetProjectId)}`,
+      { method: "DELETE" },
+    );
+    setProjects((items) =>
+      items.map((item) =>
+        item.id === targetProjectId ? { ...item, status: "trashed" } : item,
+      ),
+    );
+    setConversationHistory((items) =>
+      items.filter((item) => item.projectId !== targetProjectId),
+    );
+    if (targetProjectId === projectId && remainingTasks[0]) {
+      await openTask(remainingTasks[0]);
+      return;
+    }
+    // 列表刷新必须使用仍然有效的画布；被删任务的画布已随项目一起不可访问，
+    // 用它刷新会返回 403，进而把一次成功的删除误报成“删除失败”。
+    await fetchConversationHistory(
+      remainingTasks[0]?.canvasId ?? activeCanvasId,
+    );
+  }
+
   async function startNewConversation(title?: string) {
     if (!activeCanvasId) return;
     try {
@@ -1859,13 +2018,13 @@ export function useIntentOS() {
   }
 
 
-  async function fetchConversationHistory() {
-    if (!activeCanvasId) {
+  async function fetchConversationHistory(canvasId = activeCanvasId) {
+    if (!canvasId) {
       throw new Error("当前画布尚未准备完成，暂时无法读取历史记录。");
     }
     try {
       const response = await fetch(
-        `/api/v2/intent/conversations?canvasId=${encodeURIComponent(activeCanvasId)}&list=true`,
+        `/api/v2/intent/conversations?canvasId=${encodeURIComponent(canvasId)}&list=true`,
       );
       if (!response.ok) {
         const result = (await response.json().catch(() => null)) as {
@@ -1874,13 +2033,7 @@ export function useIntentOS() {
         throw new Error(result?.error || `历史记录请求失败（HTTP ${response.status}）`);
       }
       const result = (await response.json()) as {
-        conversations?: Array<{
-          id: string;
-          title: string;
-          status: string;
-          createdAt: string;
-          updatedAt: string;
-        }>;
+        conversations?: ConversationSummary[];
       };
       if (result.conversations) setConversationHistory(result.conversations);
     } catch (error) {
@@ -1889,14 +2042,17 @@ export function useIntentOS() {
     }
   }
 
-  async function restoreConversation(id: string) {
-    if (!activeCanvasId) return;
+  async function restoreConversation(
+    id: string,
+    targetCanvasId = activeCanvasId,
+  ) {
+    if (!targetCanvasId) return;
     try {
       const response = await fetch("/api/v2/intent/conversations", {
         method: "PATCH",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          canvasId: activeCanvasId,
+          canvasId: targetCanvasId,
           conversationId: id,
           action: "restore",
         }),
@@ -1931,6 +2087,7 @@ export function useIntentOS() {
             let resultNodeId: string | undefined;
             let resultKind: ChatMessage["resultKind"];
             let resultAssetUrl: string | undefined;
+            let team: WishTeam | undefined;
             try {
               const metadata = JSON.parse(m.metadataJson) as {
                 attachments?: ChatAttachment[];
@@ -1938,6 +2095,7 @@ export function useIntentOS() {
                 resultNodeId?: string;
                 resultKind?: string;
                 resultAssetUrl?: string;
+                team?: unknown;
               };
               if (Array.isArray(metadata.attachments)) {
                 attachments = metadata.attachments;
@@ -1954,6 +2112,7 @@ export function useIntentOS() {
               if (typeof metadata.resultAssetUrl === "string" && metadata.resultAssetUrl) {
                 resultAssetUrl = metadata.resultAssetUrl;
               }
+              team = parseTeamMetadata(metadata.team);
             } catch {
               attachments = [];
             }
@@ -1968,6 +2127,7 @@ export function useIntentOS() {
               ...(resultNodeId ? { resultNodeId } : {}),
               ...(resultKind ? { resultKind } : {}),
               ...(resultAssetUrl ? { resultAssetUrl } : {}),
+              ...(team ? { team } : {}),
             };
           });
         setMessages(restored);
@@ -1986,11 +2146,32 @@ export function useIntentOS() {
         setActivePlanId("");
       }
       setPlanApplied(false);
-      await fetchConversationHistory();
+      await fetchConversationHistory(targetCanvasId);
     } catch (error) {
       console.error(error);
       throw error;
     }
+  }
+
+  /** 切换整个工作任务：项目、画布、对话和对应工作区状态一起切换 */
+  async function openTask(task: ConversationSummary) {
+    const targetCanvasId = task.canvasId || activeCanvasId;
+    if (!targetCanvasId) throw new Error("任务缺少可打开的画布");
+    if (task.projectId && task.projectId !== projectId) {
+      const targetProject = projects.find((item) => item.id === task.projectId);
+      const payload = await requestJson<{ canvases: CanvasSummary[] }>(
+        `/api/v2/canvases?projectId=${encodeURIComponent(task.projectId)}`,
+      );
+      setProjectId(task.projectId);
+      setProjectName(
+        task.projectName || targetProject?.name || "工作任务",
+      );
+      setCanvases(payload.canvases);
+    }
+    if (targetCanvasId !== activeCanvasId) {
+      await setActiveCanvasId(targetCanvasId);
+    }
+    await restoreConversation(task.id, targetCanvasId);
   }
 
   async function renameConversation(id: string, title: string) {
@@ -2079,7 +2260,19 @@ export function useIntentOS() {
               id: string;
               role: "assistant";
               content: string;
+              metadataJson?: string;
             };
+            let team: WishTeam | undefined;
+            if (typeof message.metadataJson === "string") {
+              try {
+                const metadata = JSON.parse(message.metadataJson) as {
+                  team?: unknown;
+                };
+                team = parseTeamMetadata(metadata.team);
+              } catch {
+                team = undefined;
+              }
+            }
             setMessages((current) => [
               ...current,
               {
@@ -2088,6 +2281,7 @@ export function useIntentOS() {
                 content: message.content,
                 time: messageTime(),
                 createdAt: Date.now(),
+                ...(team ? { team } : {}),
               },
             ]);
           } else if (name === "plan.ready") {
@@ -2186,9 +2380,28 @@ export function useIntentOS() {
     }
   }
 
-  function applyPlanToCanvas() {
+  function applyPlanToCanvas(wishOverride?: {
+    deliverables?: string[];
+    constraints?: string[];
+    acceptance?: WishAcceptanceItem[];
+  }) {
     if (!plan) return;
     rememberCanvas();
+    const wishDeliverables = wishOverride?.deliverables ?? plan.deliverables ?? [];
+    const wishConstraints = wishOverride?.constraints ?? plan.constraints ?? [];
+    const wishAcceptance = wishOverride?.acceptance ?? plan.acceptance ?? [];
+    const hasWishFields =
+      Boolean(wishDeliverables.length) ||
+      Boolean(wishConstraints.length) ||
+      Boolean(wishAcceptance.length);
+    wishSpecRef.current = hasWishFields
+      ? {
+          goal: plan.goal,
+          deliverables: wishDeliverables,
+          constraints: wishConstraints,
+          acceptance: wishAcceptance,
+        }
+      : null;
     const startX = 122;
     const levelByTask = new Map<string, number>();
     const resolveLevel = (taskId: string, stack = new Set<string>()): number => {
@@ -2209,14 +2422,29 @@ export function useIntentOS() {
     const nodeIdByTask = new Map<string, string>();
     const plannedNodes: CanvasNode[] = plan.tasks.map((task, index) => {
       const kind: NodeKind = task.kind;
-      // 计划未点名 skill 时默认「无」，不自动兜底匹配
-      const cap = capabilities.find(
-        (item) =>
-          item.enabled &&
-          item.category === "SKILL" &&
-          item.title === task.capability,
-      );
-      const model = preferredModel(models, cap, kind);
+      const contract = task.parameters?.outputContract as
+        | RebuildOutputContract
+        | null
+        | undefined;
+      const nodePrompt = [
+        `${plan.goal}｜${task.title}`,
+        rebuildContractPrompt(contract ?? null),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      // 优先使用自动路由落到具体 DB 能力（Agent/Skill）；旧计划再按标题兼容匹配。
+      const cap =
+        capabilities.find((item) => item.id === task.capabilityId) ??
+        capabilities.find(
+          (item) =>
+            item.enabled &&
+            (item.category === "SKILL" || item.category === "Agent") &&
+            item.title === task.capability,
+        );
+      const model =
+        preferredModel(models, cap, kind) ??
+        models.find((item) => item.state === "healthy") ??
+        models[0];
       const level = levelByTask.get(task.id) ?? 0;
       const row = rowByLevel.get(level) ?? 0;
       rowByLevel.set(level, row + 1);
@@ -2225,22 +2453,24 @@ export function useIntentOS() {
       return {
         id: nodeId,
         title: task.title,
-        prompt: `${plan.goal}｜${task.title}`,
+        prompt: nodePrompt,
         kind,
         role: "execution",
-        status: "queued",
-        capabilityId: cap?.id ?? "none",
+        status: "draft",
+        capabilityId: cap?.id ?? task.capabilityId ?? "none",
         modelId:
           cap?.executionMode === "remote"
             ? "skill-runtime"
             : (model?.id ?? "unconfigured"),
-        x: startX + level * 360,
+        x: startX + level * 760,
         y: 140 + row * 260,
         createdAt: timestamp + index,
         progress: 0,
         parameters: {
           ...(task.parameters ?? {}),
           nodeRole: "execution",
+          ...(task.routing ? { routingDecision: task.routing } : {}),
+          ...(task.agentPackageId ? { agentPackageId: task.agentPackageId } : {}),
           ...(cap ? { capabilitySnapshot: snapshotCapability(cap) } : {}),
         },
         layer: index,
@@ -2268,8 +2498,49 @@ export function useIntentOS() {
         }];
       });
     });
-    setNodes(plannedNodes);
-    setEdges(plannedEdges);
+    // 每个执行节点右侧紧跟一张结果占位卡：布局为「节点 → 占位卡 → 下一步节点」，
+    // 之前占位卡要等运行时才在右侧 +470 处新建，直接压到下一列的节点上，连线来回交叉。
+    const plannedResultNodes: CanvasNode[] = [];
+    const plannedResultEdges: CanvasEdge[] = [];
+    plannedNodes.forEach((execNode, index) => {
+      const resultId = `planned_result_${plan.tasks[index]?.id ?? index}_${timestamp}`;
+      const resultNode: CanvasNode = {
+        id: resultId,
+        title: `${execNode.title}结果`,
+        prompt: "等待生成结果",
+        kind: execNode.kind,
+        role: "result",
+        status: "draft",
+        capabilityId: "core.result.placeholder",
+        modelId: "none",
+        x: (execNode.x ?? startX) + 390,
+        y: execNode.y ?? 140,
+        createdAt: timestamp + index + 1000,
+        progress: 0,
+        parameters: {
+          nodeRole: "result",
+          resultSlot: true,
+        },
+        layer: index,
+      };
+      const output = defaultOutputPort(execNode);
+      const resultInputPort = portForNode(resultNode, "result", "input");
+      const resultDataType = output?.dataTypes.find((type) =>
+        resultInputPort?.dataTypes.includes(type),
+      );
+      if (!output || !resultInputPort || !resultDataType) return;
+      plannedResultNodes.push(resultNode);
+      plannedResultEdges.push({
+        id: `planned_result_edge_${plan.tasks[index]?.id ?? index}_${timestamp}`,
+        source: execNode.id,
+        target: resultId,
+        sourcePort: output.id,
+        targetPort: resultInputPort.id,
+        dataType: resultDataType,
+      });
+    });
+    setNodes([...plannedNodes, ...plannedResultNodes]);
+    setEdges([...plannedEdges, ...plannedResultEdges]);
     setSelectedNodeIdState(plannedNodes[0]?.id ?? null);
     setSelectedNodeIds(plannedNodes[0] ? [plannedNodes[0].id] : []);
     setPlan(null);
@@ -2277,7 +2548,11 @@ export function useIntentOS() {
     setPlanApplied(true);
   }
 
-  async function confirmPlan() {
+  async function confirmPlan(wishOverride?: {
+    deliverables?: string[];
+    constraints?: string[];
+    acceptance?: WishAcceptanceItem[];
+  }) {
     if (!plan) return;
     if (activePlanId) {
       await requestJson("/api/v2/intent/plans", {
@@ -2289,7 +2564,7 @@ export function useIntentOS() {
         }),
       });
     }
-    applyPlanToCanvas();
+    applyPlanToCanvas(wishOverride);
     setActivePlanId("");
   }
 
@@ -2321,6 +2596,7 @@ export function useIntentOS() {
     setPlan(null);
     setActivePlanId("");
     setRunState("idle");
+    wishSpecRef.current = null;
     setMessages((current) => [
       ...current,
       {
@@ -2364,6 +2640,24 @@ export function useIntentOS() {
         if (included.has(edge.target) && !included.has(edge.source)) {
           included.add(edge.source);
           changed = true;
+        }
+      });
+    }
+    // 上游依赖一并带进图后，它们各自预置的结果占位卡也要带上：
+    // 本轮直接复用这些占位卡，不再在运行时新建第二张结果卡。
+    addedResult = true;
+    while (addedResult) {
+      addedResult = false;
+      edges.forEach((edge) => {
+        const target = nodes.find((node) => node.id === edge.target);
+        if (
+          included.has(edge.source) &&
+          target &&
+          roleForNode(target) === "result" &&
+          !included.has(edge.target)
+        ) {
+          included.add(edge.target);
+          addedResult = true;
         }
       });
     }
@@ -2463,6 +2757,22 @@ export function useIntentOS() {
       setCloudStatus("error");
     }
     const taskMap = new Map(result.tasks.map((task) => [task.nodeId, task]));
+    // 同一节点可能同时有两轮在跑：先到终态的那轮不能把执行节点改回“已完成”，
+    // 否则另一轮还在生成时按钮/状态就自相矛盾
+    const targetsStillRunningElsewhere = new Set(
+      [...activeRuns.current.values()]
+        .filter(
+          (run) =>
+            run.id !== runId &&
+            ["queued", "running", "waiting"].includes(run.status) &&
+            typeof run.targetNodeId === "string",
+        )
+        .map((run) => run.targetNodeId as string),
+    );
+    // 本轮自己认领的那张结果卡。兜底复制只允许写它，否则同一节点上并发两轮时，
+    // 先完成的一轮会把同一张图刷进所有空卡片，看起来像“不同模型出了同一张图”（2026-12-06 用户反馈）
+    const assignedResultNodeId = activeRuns.current.get(runId)?.resultNodeId;
+    const runTargetNodeId = activeRuns.current.get(runId)?.targetNodeId;
     setNodes((current) => {
       // First pass: update all nodes with tasks
       const updatedNodes = current.map((node) => {
@@ -2518,11 +2828,13 @@ export function useIntentOS() {
           (typeof output?.result === "string" && output.result.trim()) ||
           (typeof output?.text === "string" && output.text.trim()) ||
           undefined;
+        const keepGenerating = targetsStillRunningElsewhere.has(node.id);
         return {
           ...node,
-          status: nextStatus,
-          progress:
-            ["succeeded", "failed", "skipped", "canceled"].includes(nextStatus)
+          status: keepGenerating ? "waiting" : nextStatus,
+          progress: keepGenerating
+            ? 0
+            : ["succeeded", "failed", "skipped", "canceled"].includes(nextStatus)
               ? 100
               : 0,
           result: keepsPreviousResult
@@ -2532,9 +2844,13 @@ export function useIntentOS() {
         };
       });
 
-      // Second pass: propagate results from execution nodes to result placeholder nodes
+      // Second pass: 兜底复制只在「本轮已经成功跑完、且执行节点上的输出就是本轮产物」时进行。
+      // 否则新卡片会先把执行节点上一轮的旧图套上来，过一会再被真结果顶掉（2026-12-06 用户反馈）
       const propagatedNodes = updatedNodes.map((node) => {
         if (roleForNode(node) !== "result") return node;
+        // 只认本轮分配到的结果卡；没有分配信息的老 run 不猜，结果由图上的持久化结果回灌
+        if (!assignedResultNodeId || node.id !== assignedResultNodeId) return node;
+        if (result.run.status !== "succeeded") return node;
         // Check if this result node already has output
         const kernelOutput = node.parameters?.kernelOutput as StoredKernelNodeOutput | undefined;
         const hasOwnOutput = Boolean(kernelOutput) || Boolean(node.result?.trim());
@@ -2544,6 +2860,10 @@ export function useIntentOS() {
         if (!upstreamEdge) return node;
         const upstreamNode = updatedNodes.find((n) => n.id === upstreamEdge.source);
         if (!upstreamNode || upstreamNode.status !== "succeeded") return node;
+        // 这张卡必须挂在本轮要跑的执行节点上，别拿旁边节点的输出凑数
+        if (runTargetNodeId && upstreamNode.id !== runTargetNodeId) return node;
+        // 执行节点上挂的输出必须属于本轮，不能是上一轮留在卡上的旧图
+        if (upstreamNode.parameters?.kernelRunId !== runId) return node;
 
         // 覆盖原图：本轮跑的就是这张卡片，它上面的旧结果正是被替换的内容；
         // 其余情况（另存新图、或这张卡片本轮没参与）保留它已有结果
@@ -2624,9 +2944,23 @@ export function useIntentOS() {
     recoverableRunIds.forEach((runId) => {
       if (reconciledKernelRuns.current.has(runId)) return;
       reconciledKernelRuns.current.add(runId);
-      void readRunState(runId).catch(() => {
-        reconciledKernelRuns.current.delete(runId);
-      });
+      // 一轮 run 同步后可能仍在途（生成任务要几十秒），必须持续盯到终态；
+      // 只读一次会让节点永久停在“生成中”，运行按钮再也点不动（2026-12-06）
+      void (async () => {
+        try {
+          for (let attempt = 0; attempt < 900; attempt += 1) {
+            const state = await readRunState(runId);
+            if (!["queued", "running", "waiting"].includes(state.run.status)) {
+              return;
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, 2_000));
+          }
+        } catch {
+          // 问不到就放开占位，节点下次变化时还能再收一次
+        } finally {
+          reconciledKernelRuns.current.delete(runId);
+        }
+      })();
     });
   }, [nodes]);
 
@@ -2760,9 +3094,8 @@ export function useIntentOS() {
       }
       return;
     }
-    // 同一节点已有 run 在跑：直接吃掉这次点击，绝不等上一轮终态
-    // （旧串行闸门会挡住整张画布，2026-10-27 用户裁决改为并发）
-    if (current) return;
+    // 同一节点已有 run 在跑时不再吞掉点击：允许边生成边追加一轮
+    // （2026-12-06 用户裁决：正在生成中也必须能再点出新的生成）
     if (!nodes.length || !activeCanvasId) return;
     const graph =
       targetNodeId && mode === "branch"
@@ -2826,6 +3159,14 @@ export function useIntentOS() {
         });
       }
     }
+    // 别的在途轮次正在填充的结果卡不能被塞进本次运行图：内核会给图里每张空结果卡都建任务，
+    // 两轮就会互相把结果写进同一张卡，卡片先显示一张图再被另一张顶掉（2026-12-06 用户反馈）
+    const resultCardsInFlightElsewhere = new Set(
+      [...activeRuns.current.values()]
+        .filter((run) => ["queued", "running", "waiting"].includes(run.status))
+        .map((run) => run.resultNodeId)
+        .filter((id): id is string => typeof id === "string"),
+    );
     const isGeneratedResultNode = (node: CanvasNode) =>
       roleForNode(node) === "result" &&
       (Boolean(node.parameters?.kernelOutput) ||
@@ -2835,9 +3176,10 @@ export function useIntentOS() {
       graph.nodes
         .filter(
           (node) =>
-            !isGeneratedResultNode(node) ||
-            overwriteResultIds.has(node.id) ||
-            (downstreamOfTarget.size > 0 && !downstreamOfTarget.has(node.id)),
+            !resultCardsInFlightElsewhere.has(node.id) &&
+            (!isGeneratedResultNode(node) ||
+              overwriteResultIds.has(node.id) ||
+              (downstreamOfTarget.size > 0 && !downstreamOfTarget.has(node.id))),
         )
         .map((node) => node.id),
     );
@@ -2850,6 +3192,7 @@ export function useIntentOS() {
     // 若下游占位均已有结果（或没有占位），则新建占位卡片，避免覆盖已生成的结果。
     // 「覆盖原图」的卡片即使已有结果也直接复用，不再新建。
     const targetNode = targetNodeId ? graph.nodes.find((n) => n.id === targetNodeId) : undefined;
+    let allocatedResultNodeId: string | null = null;
     if (targetNode && targetNode.role === "execution") {
       const downstreamResults = graph.edges
         .filter((edge) => edge.source === targetNode.id)
@@ -2858,13 +3201,26 @@ export function useIntentOS() {
           (node): node is CanvasNode =>
             Boolean(node) && roleForNode(node!) === "result",
         );
+      // 其它在途 run 已占用的占位卡片不能再被复用，否则两轮结果写进同一张卡互相覆盖
+      const claimedResultNodeIds = new Set(
+        [...activeRuns.current.values()]
+          .filter(
+            (run) =>
+              run.targetNodeId === targetNodeId &&
+              ["queued", "running", "waiting"].includes(run.status),
+          )
+          .map((run) => run.resultNodeId)
+          .filter((id): id is string => typeof id === "string"),
+      );
       const pendingResult = downstreamResults.find((node) => {
         const hasGeneratedOutput =
           Boolean(node.parameters?.kernelOutput) ||
           Boolean(node.result?.trim()) ||
           node.status === "succeeded";
-        return !hasGeneratedOutput || overwriteResultIds.has(node.id);
+        if (hasGeneratedOutput) return overwriteResultIds.has(node.id);
+        return !claimedResultNodeIds.has(node.id);
       });
+      allocatedResultNodeId = pendingResult?.id ?? null;
       if (!pendingResult) {
         const resultId = `node_result_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
         const resultNode: CanvasNode = {
@@ -2876,16 +3232,9 @@ export function useIntentOS() {
           status: "queued",
           capabilityId: "core.result.placeholder",
           modelId: "none",
-          // 放在执行节点右侧实际渲染宽度之外，避免与节点叠在一起；
-          // 多张结果卡片纵向按占位卡片高度错开
-          x:
-            (targetNode.x ?? 0) +
-            (typeof document !== "undefined"
-              ? document.querySelector<HTMLElement>(
-                  `[data-node-id="${targetNode.id}"]`,
-                )?.offsetWidth ?? 360
-              : 360) +
-            110,
+          // 与许愿计划的列布局一致：占位卡紧贴执行节点右侧（列距 390），
+          // 落在下一层节点列（+760）之前，不再压到下一步节点上
+          x: (targetNode.x ?? 0) + 390,
           y: (targetNode.y ?? 0) + downstreamResults.length * 470,
           createdAt: Date.now(),
           parameters: {
@@ -2909,6 +3258,7 @@ export function useIntentOS() {
           };
           graph.nodes.push(resultNode);
           graph.edges.push(resultEdge);
+          allocatedResultNodeId = resultId;
           // Also add to the main nodes/edges state so it appears on canvas
           setNodes((current) => [...current, resultNode]);
           setEdges((current) => [...current, resultEdge]);
@@ -2991,13 +3341,22 @@ export function useIntentOS() {
           body: JSON.stringify({
             ...graph,
             canvasId: activeCanvasId,
+            ...(wishSpecRef.current ? { wish: wishSpecRef.current } : {}),
           }),
         },
       );
       registeredRunId = created.runId;
+      // 本节点其它在途 run 占用的节点不能再被本轮重置（否则会把别人的生成状态清掉）
+      const claimedByOtherRuns = new Set(
+        [...activeRuns.current.values()]
+          .filter((run) => ["queued", "running", "waiting"].includes(run.status))
+          .map((run) => run.resultNodeId)
+          .filter((id): id is string => typeof id === "string"),
+      );
       activeRuns.current.set(created.runId, {
         id: created.runId,
         targetNodeId,
+        resultNodeId: allocatedResultNodeId ?? undefined,
         status: "queued",
         paused: false,
         canceled: false,
@@ -3007,6 +3366,7 @@ export function useIntentOS() {
       setNodes((currentNodes) =>
         currentNodes.map((node) => {
           if (!included.has(node.id)) return node;
+          if (claimedByOtherRuns.has(node.id)) return node;
           const graphNode = graph.nodes.find((item) => item.id === node.id);
           if (graphNode?.parameters?.reuseKernelOutput) return node;
           // 覆盖原图的卡片点击后先留着旧图，等新结果回来再换
@@ -3028,34 +3388,43 @@ export function useIntentOS() {
       );
       setRunState("running");
       const initialDispatch = await readRunState(created.runId);
-      const dispatched = await waitForRun(
-        created.runId,
-        initialDispatch,
-      );
-      if (dispatched.run.status === "succeeded") {
-        setMessages((messages) => [
-          ...messages,
-          {
-            id: `msg_${Date.now()}`,
-            role: "assistant",
-            content: targetNodeId
-              ? "目标节点及其依赖已经执行完成。"
-              : `工作流执行完成：${graph.nodes.length} 个节点已由服务端内核调度。`,
-            time: messageTime(),
-            createdAt: Date.now(),
-          },
-        ]);
-      } else if (dispatched.run.status === "failed") {
-        const message =
-          dispatched.run.error ||
-          dispatched.tasks.find((task) => task.error)?.error ||
-          "节点运行失败";
-        setCloudError(message);
-      }
-      if (!["paused", "waiting"].includes(dispatched.run.status)) {
-        activeRuns.current.delete(created.runId);
-      }
-      syncRunStateFromRuns();
+      // 轮询到终态这件事必须放到后台做：如果在这里 await，点击会被锁住整轮生成，
+      // “生成中再点一次追加一轮”就永远点不动（2026-12-06）
+      void (async () => {
+        try {
+          const dispatched = await waitForRun(created.runId, initialDispatch);
+          if (dispatched.run.status === "succeeded") {
+            setMessages((messages) => [
+              ...messages,
+              {
+                id: `msg_${Date.now()}`,
+                role: "assistant",
+                content: targetNodeId
+                  ? "目标节点及其依赖已经执行完成。"
+                  : `工作流执行完成：${graph.nodes.length} 个节点已由服务端内核调度。`,
+                time: messageTime(),
+                createdAt: Date.now(),
+              },
+            ]);
+          } else if (dispatched.run.status === "failed") {
+            const message =
+              dispatched.run.error ||
+              dispatched.tasks.find((task) => task.error)?.error ||
+              "节点运行失败";
+            setCloudError(message);
+          }
+          if (!["paused", "waiting"].includes(dispatched.run.status)) {
+            activeRuns.current.delete(created.runId);
+          }
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : "工作流执行失败";
+          activeRuns.current.delete(created.runId);
+          setCloudError(message);
+        } finally {
+          syncRunStateFromRuns();
+        }
+      })();
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "工作流执行失败";
@@ -3302,9 +3671,10 @@ export function useIntentOS() {
             source: "asset-kernel",
             assetId: attachment.id,
             assetUri: attachment.uri,
-            assetContentUrl:
+            assetContentUrl: absoluteAssetContentUrl(
               attachment.previewUrl ??
-              `/api/v2/files/content?assetId=${encodeURIComponent(attachment.id)}`,
+                `/api/v2/files/content?assetId=${encodeURIComponent(attachment.id)}`,
+            ),
             fileName: attachment.name,
             mimeType: attachment.mimeType,
             sourceType: "intent-attachment",
@@ -3475,7 +3845,9 @@ export function useIntentOS() {
       error:
         node.status === "succeeded"
           ? undefined
-          : node.result?.trim() || "画布节点执行失败",
+          : node.result?.trim() || (node.status === "skipped"
+            ? "上游节点执行失败，当前节点未执行"
+            : "画布节点执行失败"),
     };
   }
 
@@ -3489,7 +3861,8 @@ export function useIntentOS() {
       if (
         node.status !== "succeeded" &&
         node.status !== "failed" &&
-        node.status !== "canceled"
+        node.status !== "canceled" &&
+        node.status !== "skipped"
       )
         continue;
       waiters.delete(node.id);
@@ -3497,11 +3870,175 @@ export function useIntentOS() {
     }
   }, [nodes]);
 
+  function absoluteAssetContentUrl(url: string): string {
+    const trimmed = url.trim();
+    const assetUri = /^asset:\/\/workspace\/([^@?]+)/.exec(trimmed);
+    const relative = assetUri
+      ? `/api/v2/files/content?assetId=${encodeURIComponent(assetUri[1])}`
+      : trimmed;
+    if (relative.startsWith("/") && !relative.startsWith("//")) {
+      return `${window.location.origin}${relative}`;
+    }
+    return relative;
+  }
+
+  /** generate_media 的 referenceAssets 必须变成画布输入节点，否则模型上游根本没有 imageUrls。 */
+  async function referenceAssetsToAttachments(
+    referenceAssets: string[] | undefined,
+  ): Promise<ChatAttachment[]> {
+    const resolveOne = async (
+      reference: string,
+      index: number,
+    ): Promise<ChatAttachment> => {
+      const raw = reference.trim();
+      const parsedAssetId =
+        /assetId=([^&]+)/.exec(raw)?.[1] ??
+        /asset:\/\/workspace\/([^@?]+)/.exec(raw)?.[1];
+      const directAssetId = parsedAssetId ? decodeURIComponent(parsedAssetId) : "";
+      let fileName =
+        (() => {
+          try {
+            return decodeURIComponent(
+              new URL(raw, window.location.origin).pathname.split("/").pop() ?? "",
+            );
+          } catch {
+            return "";
+          }
+        })() || `参考素材 ${index + 1}`;
+      let assetId = directAssetId;
+      let contentUrl = directAssetId
+        ? absoluteAssetContentUrl(raw)
+        : "";
+
+      // 静态服务地址（如 http://127.0.0.1:8092/assets/x.png）不是工作区资产，
+      // 先按文件名找现有资产，找不到再把图片导入资产库，避免把假 assetId 接到画布。
+      if (!assetId) {
+        const searchName = fileName;
+        try {
+          const response = await fetch(
+            `/api/v2/files?q=${encodeURIComponent(searchName)}&kind=image&limit=20`,
+          );
+          if (response.ok) {
+            const payload = (await response.json()) as {
+              assets?: Array<{ id?: string; name?: string; contentUrl?: string }>;
+            };
+            const match = payload.assets?.find(
+              (asset) =>
+                asset.id &&
+                (asset.name === searchName ||
+                  asset.name?.toLowerCase() === searchName.toLowerCase()),
+            );
+            if (match?.id) {
+              assetId = match.id;
+              contentUrl = absoluteAssetContentUrl(
+                match.contentUrl ??
+                  `/api/v2/files/content?assetId=${encodeURIComponent(match.id)}`,
+              );
+              fileName = match.name || fileName;
+            }
+          }
+        } catch {
+          // 资产检索失败时继续尝试导入。
+        }
+      }
+
+      if (!assetId) {
+        const absoluteUrl = (() => {
+          try {
+            return new URL(raw, window.location.origin).toString();
+          } catch {
+            return "";
+          }
+        })();
+        if (!absoluteUrl) throw new Error(`参考素材地址无效：${raw}`);
+        const response = await fetch("/api/v2/files", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            assetUrl: absoluteUrl,
+            kind: "image",
+            title: fileName,
+            sourceType: "brain-reference",
+            sourceRef: raw,
+          }),
+        });
+        const payload = (await response.json().catch(() => ({}))) as {
+          asset?: { id?: string; name?: string; contentUrl?: string };
+          error?: string;
+        };
+        if (!response.ok || !payload.asset?.id) {
+          throw new Error(
+            payload.error ||
+              `参考素材未能导入工作区资产：${fileName}`,
+          );
+        }
+        assetId = payload.asset.id;
+        contentUrl = absoluteAssetContentUrl(
+          payload.asset.contentUrl ??
+            `/api/v2/files/content?assetId=${encodeURIComponent(assetId)}`,
+        );
+        fileName = payload.asset.name || fileName;
+      }
+
+      const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
+      const kind: ChatAttachment["kind"] =
+        extension === "mp4" || extension === "mov" || extension === "webm"
+          ? "video"
+          : extension === "mp3" || extension === "wav" || extension === "m4a"
+            ? "audio"
+            : "image";
+      const mimeType =
+        kind === "video"
+          ? `video/${extension === "mov" ? "quicktime" : extension || "mp4"}`
+          : kind === "audio"
+            ? `audio/${extension || "mpeg"}`
+            : `image/${extension === "jpg" || extension === "jpeg" ? "jpeg" : extension || "png"}`;
+      return {
+        id: assetId,
+        uri: contentUrl,
+        name: fileName,
+        kind,
+        mimeType,
+        previewUrl: contentUrl,
+      } satisfies ChatAttachment;
+    };
+
+    return await Promise.all(
+      (referenceAssets ?? [])
+        .map((reference, index) => ({ reference, index }))
+        .filter(({ reference }) => Boolean(reference.trim()))
+        .map(({ reference, index }) => resolveOne(reference, index)),
+    );
+  }
+
   /** 小逻大脑 generate_media：复用直派链路建节点并执行，等结果后返回（面板 ChatAdapters 用） */
   async function generateForBrain(args: GenerateMediaArgs): Promise<NodeRunResult> {
     const kind: Extract<NodeKind, "text" | "image" | "video" | "audio"> =
       args.modality === "document" ? "text" : args.modality;
-    const created = await generateDirectly(args.prompt, kind, args.skillId, args.modelId);
+    let referenceAttachments: ChatAttachment[];
+    try {
+      referenceAttachments = await referenceAssetsToAttachments(
+        args.referenceAssets,
+      );
+    } catch (error) {
+      return {
+        stepId: "",
+        nodeId: "",
+        status: "failed",
+        outputSummary: "",
+        error:
+          `参考图未接入，未创建生成节点：${
+            error instanceof Error ? error.message : String(error)
+          }`,
+      };
+    }
+    const created = await generateDirectly(
+      args.prompt,
+      kind,
+      args.skillId,
+      args.modelId,
+      referenceAttachments,
+    );
     if (!created) {
       return {
         stepId: "",
@@ -3958,6 +4495,7 @@ export function useIntentOS() {
     projects,
     switchProject,
     createProject,
+    createTaskWorkspace,
     renameProject,
     archiveProject,
     cloudStatus,
@@ -4022,9 +4560,11 @@ export function useIntentOS() {
     pasteCopied,
     arrangeNodes,
     deleteConversation,
+    deleteTask,
     startNewConversation,
     fetchConversationHistory,
     restoreConversation,
+    openTask,
     renameConversation,
     submitIntent: submitIntentServer,
     submitQuickAnswer,

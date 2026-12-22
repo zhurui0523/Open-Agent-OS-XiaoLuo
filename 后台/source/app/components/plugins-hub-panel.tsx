@@ -1,31 +1,49 @@
 /**
- * 插件台 —— 画布上独立的一屏，不再和 代码 / 浏览器 / 记忆 / MCP / 服务 挤在同一排页签里。
- * 入口在底部浮条；这里负责列出带界面的插件、把固定后的插件页签摆在标题右边，
- * 点页签就在本屏就地运行那块插件面板，另外还能一键装示例面板插件。
+ * 插件台 —— 独立运行插件的页面。
+ * 左侧只做插件切换与环境状态，中间整块留给插件运行区；授权、安装等管理动作都收进弹层或空态。
  */
 "use client";
 
-import { useState } from "react";
-import { Check, Puzzle } from "lucide-react";
+import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ChevronDown, ChevronRight, Download, PanelLeftClose, PanelLeftOpen, Puzzle } from "lucide-react";
 import type { PluginAssetContext, PluginTextContext } from "../types";
 import type { DockPanelDescriptor } from "../lib/dock-panel-registry";
-import { toggleDockPanelPin } from "../lib/dock-panel-registry";
 import { PluginRuntimeFrame } from "./plugin-runtime-frame";
-import { PluginCapabilitiesPanel } from "./plugin-capabilities-panel";
+import { PrototypeView } from "./prototype-view";
+import { MindmapView } from "./mindmap-view";
 
 interface PluginsHubPanelProps {
   /** 候选：所有可渲染的插件面板，与画布右键「添加插件」同一谓词 */
   panels: DockPanelDescriptor[];
   pinnedTabIds: Set<string>;
-  /** 本屏正在运行哪块面板，null = 回到清单。状态放在画布层，画布右键固定也能直接驱动它 */
+  /** 本屏正在运行哪块面板，null = 回到空态。状态放在画布层，画布右键固定也能直接驱动它 */
   runningTabId: string | null;
   onRunningTabIdChange: (tabId: string | null) => void;
   onInstallSample?: () => Promise<string>;
-  onClose: () => void;
   /** 就地运行面板要用到的工作区与引用上下文 */
   workspaceId?: string;
   assetContexts?: PluginAssetContext[];
   textContexts?: PluginTextContext[];
+}
+
+interface BridgeAdapter {
+  id: string;
+  name: string;
+  description?: string;
+  status: "available" | "unavailable";
+  unavailableReason?: string;
+  toolCount: number;
+  tools: Array<{ name: string; description: string }>;
+}
+
+interface InstallerJob {
+  id: string;
+  appId: string;
+  status: string;
+  progress: number;
+  message: string;
+  error?: string;
+  version?: string;
 }
 
 export function PluginsHubPanel({
@@ -34,13 +52,82 @@ export function PluginsHubPanel({
   runningTabId,
   onRunningTabIdChange,
   onInstallSample,
-  onClose,
   workspaceId = "",
   assetContexts = [],
   textContexts = [],
 }: PluginsHubPanelProps) {
   const [sampleBusy, setSampleBusy] = useState(false);
   const [sampleNotice, setSampleNotice] = useState("");
+  const [bridgeAdapters, setBridgeAdapters] = useState<BridgeAdapter[]>([]);
+  const [bridgeError, setBridgeError] = useState("");
+  const [bridgeBusy, setBridgeBusy] = useState(false);
+  const [bridgeInstalling, setBridgeInstalling] = useState(false);
+  const [bridgeInstallJob, setBridgeInstallJob] = useState<InstallerJob | null>(null);
+  const [bridgeInstallError, setBridgeInstallError] = useState("");
+  const [bridgeExpanded, setBridgeExpanded] = useState(false);
+  const [asideWidth, setAsideWidth] = useState(216);
+  const [asideResizing, setAsideResizing] = useState(false);
+  const [asideVisible, setAsideVisible] = useState(true);
+
+  useEffect(() => {
+    const saved = Number(window.localStorage.getItem("xiaoluo.plugins.asideWidth"));
+    if (Number.isFinite(saved) && saved >= 180 && saved <= 560) setAsideWidth(saved);
+    setAsideVisible(window.localStorage.getItem("xiaoluo.plugins.asideVisible") !== "0");
+  }, []);
+
+  function toggleAside() {
+    setAsideVisible((visible) => {
+      const next = !visible;
+      window.localStorage.setItem("xiaoluo.plugins.asideVisible", next ? "1" : "0");
+      return next;
+    });
+  }
+
+  function beginAsideResize(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = asideWidth;
+    let latestWidth = startWidth;
+    setAsideResizing(true);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "col-resize";
+    const move = (moveEvent: PointerEvent) => {
+      const max = Math.max(220, Math.min(560, window.innerWidth - 320));
+      const next = Math.max(180, Math.min(max, startWidth + moveEvent.clientX - startX));
+      latestWidth = Math.round(next);
+      setAsideWidth(latestWidth);
+    };
+    const finish = () => {
+      setAsideResizing(false);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.localStorage.setItem("xiaoluo.plugins.asideWidth", String(latestWidth));
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", finish);
+  }
+
+  async function loadBridgeAdapters() {
+    setBridgeBusy(true);
+    try {
+      const response = await fetch("/api/v2/apps/adapters", { cache: "no-store" });
+      if (!response.ok) throw new Error("读取软件适配器失败");
+      const payload = (await response.json()) as { adapters?: BridgeAdapter[] };
+      setBridgeAdapters(Array.isArray(payload.adapters) ? payload.adapters : []);
+      setBridgeError("");
+    } catch (reason) {
+      setBridgeError(reason instanceof Error ? reason.message : "读取软件适配器失败");
+    } finally {
+      setBridgeBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadBridgeAdapters();
+  }, []);
 
   async function installSample() {
     if (!onInstallSample) return;
@@ -55,19 +142,59 @@ export function PluginsHubPanel({
     }
   }
 
-  /** 在本屏运行一块面板：还没固定的先固定，这样标题那一排才有它的页签 */
+  async function installFreeCad() {
+    if (bridgeInstalling) return;
+    setBridgeInstalling(true);
+    setBridgeInstallError("");
+    try {
+      const response = await fetch("/api/v2/apps/installer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ appId: "freecad" }),
+      });
+      const payload = (await response.json()) as { job?: InstallerJob; error?: string };
+      if (!response.ok || !payload.job) throw new Error(payload.error || "启动安装失败");
+      let job = payload.job;
+      setBridgeInstallJob(job);
+      for (let index = 0; index < 900; index += 1) {
+        if (job.status === "succeeded" || job.status === "failed") break;
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        const statusResponse = await fetch(
+          `/api/v2/apps/installer?jobId=${encodeURIComponent(job.id)}`,
+          { cache: "no-store" },
+        );
+        const statusPayload = (await statusResponse.json()) as { job?: InstallerJob; error?: string };
+        if (!statusResponse.ok || !statusPayload.job) {
+          throw new Error(statusPayload.error || "读取安装进度失败");
+        }
+        job = statusPayload.job;
+        setBridgeInstallJob(job);
+      }
+      if (job.status !== "succeeded") throw new Error(job.error || "安装未完成");
+      await loadBridgeAdapters();
+    } catch (reason) {
+      setBridgeInstallError(reason instanceof Error ? reason.message : "安装失败");
+    } finally {
+      setBridgeInstalling(false);
+    }
+  }
+
+  /** 点击即运行，不再先固定再打开 */
   function runPanel(panel: DockPanelDescriptor) {
-    if (!pinnedTabIds.has(panel.tabId)) toggleDockPanelPin(panel.tabId);
     onRunningTabIdChange(panel.tabId);
   }
 
-  // 固定后的插件页签归这里管，结果面板顶部只留 代码/浏览器/记忆/MCP/服务
-  const pinnedPanels = panels.filter((panel) => pinnedTabIds.has(panel.tabId));
-  const runningPanel = pinnedPanels.find((panel) => panel.tabId === runningTabId) ?? null;
+  const runningPanel = panels.find((panel) => panel.tabId === runningTabId) ?? null;
+  // 已固定的放前面，其余按注册表顺序；这里不再用“固定”来决定能不能运行
+  const orderedPanels = [
+    ...panels.filter((panel) => pinnedTabIds.has(panel.tabId)),
+    ...panels.filter((panel) => !pinnedTabIds.has(panel.tabId)),
+  ];
+  const availableAdapters = bridgeAdapters.filter((item) => item.status === "available").length;
 
   return (
     <div
-      className="plugins-hub-panel"
+      className={`plugins-hub-panel${runningPanel ? " is-plugin-running" : ""}`}
       role="dialog"
       aria-label="插件台"
       style={{
@@ -83,207 +210,488 @@ export function PluginsHubPanel({
         overflow: "hidden",
       }}
     >
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          padding: "10px 12px",
-          borderBottom: "1px solid #eef0f4",
-          background: "#fafbfc",
-          flexShrink: 0,
-        }}
-      >
-        <span
+      <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
+        {asideVisible ? (
+          <>
+        <aside
+          aria-label="插件列表"
+          className="plugins-hub-aside"
           style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            fontSize: 13,
-            fontWeight: 600,
-            color: "#374151",
+            width: asideWidth,
+            flexShrink: 0,
+            borderRight: "none",
+            background: "#fafbfc",
+            display: "flex",
+            flexDirection: "column",
+            minHeight: 0,
           }}
         >
-          <Puzzle size={14} style={{ color: "#4f46e5" }} />
-          插件台（{panels.length}）
-        </span>
-        {pinnedPanels.length > 0 ? (
-          <div
-            aria-label="已固定插件页签"
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 4,
-              flex: 1,
-              minWidth: 0,
-              overflowX: "auto",
-              scrollbarWidth: "none",
-            }}
-          >
-            {pinnedPanels.map((panel) => {
+          <div style={{ padding: "10px 12px 6px", display: "flex", alignItems: "center", gap: 6 }}>
+            <span style={{ color: "#726f80", fontSize: 11, fontWeight: 600, letterSpacing: 0.4 }}>
+              插件
+            </span>
+            <span style={{ marginLeft: "auto", color: "#a2a0ae", fontSize: 10 }}>{panels.length}</span>
+          </div>
+          <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "0 8px 10px" }}>
+            {orderedPanels.map((panel) => {
               const running = panel.tabId === runningTabId;
               return (
                 <button
                   key={panel.tabId}
                   type="button"
-                  title={`${panel.packageName} 插件面板`}
+                  onClick={() => runPanel(panel)}
                   aria-pressed={running}
-                  onClick={() => onRunningTabIdChange(running ? null : panel.tabId)}
+                  title={`${panel.packageName} 插件面板`}
                   style={{
-                    display: "inline-flex",
+                    width: "100%",
+                    display: "flex",
                     alignItems: "center",
-                    gap: 4,
-                    flexShrink: 0,
-                    border: `1px solid ${running ? "#c7d2fe" : "#e5e7eb"}`,
-                    borderRadius: 999,
-                    background: running ? "#eef2ff" : "#fff",
-                    color: running ? "#4f46e5" : "#4b5563",
+                    gap: 8,
+                    padding: "9px 10px",
+                    marginTop: 4,
+                    border: `1px solid ${running ? "#ded2fa" : "transparent"}`,
+                    borderRadius: 8,
+                    background: running ? "#f0ecfc" : "transparent",
+                    color: running ? "#6130ce" : "#565463",
                     cursor: "pointer",
-                    fontSize: 12,
-                    padding: "3px 10px",
+                    textAlign: "left",
+                    font: "inherit",
                   }}
                 >
-                  <Puzzle size={11} style={{ color: "#4f46e5" }} />
-                  {panel.title}
+                  <Puzzle size={14} style={{ flexShrink: 0, color: running ? "#733ee4" : "#a2a0ae" }} />
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span
+                      style={{
+                        display: "block",
+                        fontSize: 12,
+                        fontWeight: running ? 600 : 500,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {panel.title}
+                    </span>
+                    {panel.packageName !== panel.title ? (
+                      <span
+                        style={{
+                          display: "block",
+                          marginTop: 2,
+                          color: "#a2a0ae",
+                          fontSize: 10,
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {panel.packageName}
+                      </span>
+                    ) : null}
+                  </span>
+                  {running ? (
+                    <span style={{ flexShrink: 0, color: "#733ee4", fontSize: 10 }}>运行中</span>
+                  ) : null}
                 </button>
               );
             })}
+            {!panels.length ? (
+              <div style={{ color: "#a2a0ae", fontSize: 11, lineHeight: 1.6, padding: "8px 4px" }}>
+                还没有带界面的插件。
+              </div>
+            ) : null}
           </div>
-        ) : null}
-        <button
-          type="button"
-          aria-label="关闭插件台"
-          onClick={onClose}
+          <div style={{ borderTop: "1px solid #eef0f4", flexShrink: 0, background: "#f6f7f9" }}>
+            <button
+              type="button"
+              aria-expanded={bridgeExpanded}
+              onClick={() => setBridgeExpanded((open) => !open)}
+              style={{
+                width: "100%",
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "8px 12px",
+                border: "none",
+                background: "transparent",
+                cursor: "pointer",
+                color: "#726f80",
+                fontSize: 11,
+                textAlign: "left",
+              }}
+            >
+              {bridgeExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              软件环境
+              <span style={{ marginLeft: "auto", color: "#a2a0ae", fontSize: 10 }}>
+                {bridgeBusy ? "读取中…" : `${availableAdapters}/${bridgeAdapters.length} 可用`}
+              </span>
+            </button>
+            {bridgeExpanded ? (
+              <div style={{ maxHeight: 240, overflowY: "auto", padding: "0 10px 10px" }}>
+                {bridgeError ? (
+                  <div style={{ color: "#b45309", fontSize: 10, lineHeight: 1.5 }}>{bridgeError}</div>
+                ) : bridgeAdapters.length === 0 ? (
+                  <div style={{ color: "#a2a0ae", fontSize: 10, lineHeight: 1.5 }}>
+                    还没有注册软件适配器。
+                  </div>
+                ) : (
+                  <div style={{ display: "grid", gap: 6 }}>
+                    {bridgeAdapters.map((adapter) => (
+                      <div
+                        key={adapter.id}
+                        style={{
+                          border: "1px solid #efedf9",
+                          borderRadius: 8,
+                          background: "#fff",
+                          padding: "7px 8px",
+                        }}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                          <span style={{ color: "#374151", fontSize: 11, fontWeight: 600 }}>
+                            {adapter.name}
+                          </span>
+                          <span
+                            style={{
+                              borderRadius: 999,
+                              fontSize: 9,
+                              padding: "1px 5px",
+                              color: adapter.status === "available" ? "#047857" : "#b45309",
+                              background: adapter.status === "available" ? "#ecfdf5" : "#fffbeb",
+                            }}
+                          >
+                            {adapter.status === "available" ? "可用" : "未安装"}
+                          </span>
+                          <span style={{ marginLeft: "auto", color: "#a2a0ae", fontSize: 9 }}>
+                            {adapter.toolCount} 个工具
+                          </span>
+                        </div>
+                        {adapter.id === "freecad" && adapter.status !== "available" ? (
+                          <div style={{ marginTop: 5 }}>
+                            <div style={{ color: "#b45309", fontSize: 10, lineHeight: 1.5 }}>
+                              {adapter.unavailableReason || "未检测到 FreeCADCmd"}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={bridgeInstalling}
+                              onClick={() => void installFreeCad()}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 5,
+                                marginTop: 6,
+                                padding: "4px 9px",
+                                border: "1px solid #d9d2ff",
+                                borderRadius: 8,
+                                background: bridgeInstalling ? "#f3f1ff" : "#f7f5ff",
+                                color: "#4c3fb3",
+                                fontSize: 10,
+                                fontWeight: 600,
+                                cursor: bridgeInstalling ? "not-allowed" : "pointer",
+                              }}
+                            >
+                              {bridgeInstalling ? "正在安装…" : <><Download size={10} /> 一键安装</>}
+                            </button>
+                            {bridgeInstallJob ? (
+                              <div style={{ marginTop: 6 }}>
+                                <div style={{ height: 3, borderRadius: 999, background: "#efedf9", overflow: "hidden" }}>
+                                  <div
+                                    style={{
+                                      width: `${Math.max(2, Math.min(100, bridgeInstallJob.progress))}%`,
+                                      height: "100%",
+                                      background: "#6d5bd0",
+                                    }}
+                                  />
+                                </div>
+                                <div style={{ color: "#726f80", fontSize: 9, marginTop: 3 }}>
+                                  {bridgeInstallJob.message}
+                                </div>
+                              </div>
+                            ) : null}
+                            {bridgeInstallError ? (
+                              <div style={{ color: "#b91c1c", fontSize: 9, marginTop: 3 }}>
+                                {bridgeInstallError}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 3, marginTop: 5 }}>
+                            {adapter.tools.map((tool) => (
+                              <span
+                                key={tool.name}
+                                title={tool.description}
+                                style={{
+                                  border: "1px solid #eef0f4",
+                                  borderRadius: 999,
+                                  background: "#fafbfc",
+                                  color: "#726f80",
+                                  fontSize: 9,
+                                  padding: "1px 6px",
+                                }}
+                              >
+                                {tool.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        </aside>
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整插件列表宽度"
+          title="拖动调整插件列表宽度，双击恢复默认"
+          className="plugins-hub-aside-resizer"
+          onPointerDown={beginAsideResize}
+          onDoubleClick={() => {
+            setAsideWidth(216);
+            window.localStorage.setItem("xiaoluo.plugins.asideWidth", "216");
+          }}
           style={{
-            border: "none",
-            background: "transparent",
-            cursor: "pointer",
-            color: "#6b7280",
-            fontSize: 16,
-            lineHeight: 1,
-            padding: 4,
+            width: 7,
+            flexShrink: 0,
+            alignSelf: "stretch",
+            cursor: "col-resize",
+            borderLeft: `1px solid ${asideResizing ? "#c3aef7" : "#eef0f4"}`,
+            background: asideResizing ? "#f0ecfc" : "transparent",
+            touchAction: "none",
+          }}
+        />
+          </>
+        ) : null}
+
+        <main
+          aria-label="插件运行区"
+          className="plugins-hub-runtime"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+            background: "#fff",
           }}
         >
-          ×
-        </button>
-      </div>
-
-      {runningPanel ? (
-        // 页签选中后整屏交给这块面板，插件台和结果面板互斥，不会同时挂两份 iframe
-        <PluginRuntimeFrame
-          title={runningPanel.title}
-          url={runningPanel.runtimeUrl}
-          workspaceId={workspaceId}
-          packageId={runningPanel.packageId}
-          packageKey={runningPanel.packageKey}
-          assetContexts={assetContexts}
-          textContexts={textContexts}
-          className="plugin-runtime-content hub-plugin-runtime"
-        />
-      ) : (
-      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: 16, fontSize: 12, color: "#6b7280" }}>
-        {panels.length === 0 ? (
-          <div style={{ color: "#9ca3af", lineHeight: 1.6 }}>
-            <div>还没有带界面的插件。装好一个 sandbox-ui 插件后，它的面板会列在这里，点开就能用。</div>
-            {onInstallSample ? (
-              <button
-                type="button"
-                disabled={sampleBusy}
-                onClick={() => void installSample()}
-                style={{
-                  marginTop: 8,
-                  padding: "4px 12px",
-                  borderRadius: 999,
-                  border: "1px solid #c7d2fe",
-                  background: "#eef2ff",
-                  color: "#4f46e5",
-                  fontSize: 12,
-                  cursor: sampleBusy ? "default" : "pointer",
-                }}
-              >
-                {sampleBusy ? "正在安装示例插件…" : "安装示例面板插件"}
-              </button>
-            ) : null}
-            {sampleNotice ? (
-              <div style={{ marginTop: 6, color: "#4b5563" }}>{sampleNotice}</div>
-            ) : null}
-          </div>
-        ) : (
-          panels.map((panel) => {
-            const pinned = pinnedTabIds.has(panel.tabId);
-            return (
+          {runningPanel ? (
+            <>
               <div
-                key={panel.tabId}
                 style={{
-                  borderTop: "1px solid #f3f4f6",
-                  padding: "8px 0",
+                  height: 42,
+                  flexShrink: 0,
                   display: "flex",
                   alignItems: "center",
-                  gap: 6,
+                  gap: 8,
+                  padding: "0 14px",
+                  borderBottom: "1px solid #eef0f4",
+                  background: "#fcfcfd",
                 }}
               >
-                <span style={{ flex: 1, minWidth: 0 }}>
+                <Puzzle size={13} style={{ flexShrink: 0, color: "#733ee4" }} />
+                <span
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 6,
+                    minWidth: 0,
+                    flex: 1,
+                    overflow: "hidden",
+                  }}
+                >
                   <span
                     style={{
-                      display: "block",
                       color: "#374151",
+                      fontSize: 12,
+                      fontWeight: 600,
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       whiteSpace: "nowrap",
                     }}
                   >
-                    {panel.title}
+                    {runningPanel.title}
                   </span>
-                  <span style={{ color: "#9ca3af", fontSize: 11 }}>{panel.packageName}</span>
+                  {runningPanel.packageName !== runningPanel.title ? (
+                    <span
+                      style={{
+                        color: "#a2a0ae",
+                        fontSize: 10,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {runningPanel.packageName}
+                    </span>
+                  ) : null}
+                  <span
+                    style={{
+                      flexShrink: 0,
+                      borderRadius: 999,
+                      background: "#ecfdf5",
+                      color: "#047857",
+                      fontSize: 10,
+                      padding: "2px 7px",
+                    }}
+                  >
+                    运行中
+                  </span>
                 </span>
                 <button
                   type="button"
-                  onClick={() => runPanel(panel)}
+                  onClick={toggleAside}
+                  aria-pressed={!asideVisible}
+                  title={asideVisible ? "隐藏整个插件列表栏" : "显示插件列表栏"}
                   style={{
-                    border: "none",
+                    border: "1px solid #e9e9f0",
                     borderRadius: 999,
-                    background: "#eef2ff",
-                    color: "#4f46e5",
+                    background: asideVisible ? "#fff" : "#f0ecfc",
+                    color: asideVisible ? "#726f80" : "#6130ce",
                     cursor: "pointer",
-                    fontSize: 12,
+                    fontSize: 11,
+                    padding: "2px 8px",
                     flexShrink: 0,
-                    padding: "3px 10px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 4,
+                    whiteSpace: "nowrap",
                   }}
                 >
-                  打开
+                  {asideVisible ? <PanelLeftClose size={12} /> : <PanelLeftOpen size={12} />}
+                  {asideVisible ? "隐藏列表" : "显示列表"}
                 </button>
                 <button
                   type="button"
-                  title={pinned ? "取消固定，页签会从这一排移除" : "固定成独立页签，显示在标题右边"}
-                  onClick={() => toggleDockPanelPin(panel.tabId)}
+                  onClick={() => onRunningTabIdChange(null)}
                   style={{
-                    border: "1px solid #e5e7eb",
+                    border: "1px solid #e9e9f0",
                     borderRadius: 999,
-                    background: "transparent",
-                    color: pinned ? "#4f46e5" : "#6b7280",
+                    background: "#fff",
+                    color: "#726f80",
                     cursor: "pointer",
-                    fontSize: 12,
-                    flexShrink: 0,
+                    fontSize: 11,
                     padding: "2px 9px",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 3,
+                    flexShrink: 0,
+                    whiteSpace: "nowrap",
                   }}
                 >
-                  {pinned ? <Check size={11} /> : null}
-                  {pinned ? "已固定" : "固定"}
+                  退出运行
                 </button>
               </div>
-            );
-          })
-        )}
-        <div style={{ color: "#9ca3af", marginTop: 10, lineHeight: 1.6 }}>
-          固定后的插件页签会出现在这一排，点它就在本屏运行那块面板，再点一次回到清单。
-        </div>
-        <PluginCapabilitiesPanel />
+              {runningPanel.kind === "builtin" ? (
+                <div className="hub-builtin-runtime" style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+                  {runningPanel.builtinId === "mindmap" ? (
+                    <MindmapView />
+                  ) : (
+                    <PrototypeView baseUrl="" />
+                  )}
+                </div>
+              ) : (
+                <PluginRuntimeFrame
+                  title={runningPanel.title}
+                  url={runningPanel.runtimeUrl}
+                  workspaceId={workspaceId}
+                  packageId={runningPanel.packageId}
+                  packageKey={runningPanel.packageKey}
+                  assetContexts={assetContexts}
+                  textContexts={textContexts}
+                  className="plugin-runtime-content hub-plugin-runtime"
+                />
+              )}            </>
+          ) : (
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 8,
+                padding: 24,
+                textAlign: "center",
+                color: "#a2a0ae",
+              }}
+            >
+              {!asideVisible ? (
+                <button
+                  type="button"
+                  onClick={toggleAside}
+                  style={{
+                    border: "1px solid #ded2fa",
+                    borderRadius: 999,
+                    background: "#f0ecfc",
+                    color: "#6130ce",
+                    fontSize: 11,
+                    padding: "4px 10px",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 5,
+                  }}
+                >
+                  <PanelLeftOpen size={12} /> 显示插件列表
+                </button>
+              ) : null}
+              <Puzzle size={30} style={{ color: "#ded2fa" }} />
+              <div style={{ color: "#374151", fontSize: 14, fontWeight: 600 }}>
+                {panels.length === 0 ? "还没有可运行的插件" : "从左侧选择一个插件"}
+              </div>
+              <div style={{ fontSize: 11, lineHeight: 1.6, maxWidth: 320 }}>
+                {panels.length === 0
+                  ? "装好一个带面板的插件后，它会出现在左侧列表里，运行区会显示在这里。"
+                  : "点击插件名就会在这里运行，不需要先固定页签。"}
+              </div>
+              {panels.length === 0 && onInstallSample ? (
+                <button
+                  type="button"
+                  disabled={sampleBusy}
+                  onClick={() => void installSample()}
+                  style={{
+                    marginTop: 4,
+                    padding: "5px 12px",
+                    borderRadius: 999,
+                    border: "1px solid #ded2fa",
+                    background: "#f0ecfc",
+                    color: "#733ee4",
+                    fontSize: 12,
+                    cursor: sampleBusy ? "default" : "pointer",
+                  }}
+                >
+                  {sampleBusy ? "正在安装示例插件…" : "安装示例面板插件"}
+                </button>
+              ) : null}
+              {sampleNotice ? (
+                <div style={{ marginTop: 2, color: "#565463", fontSize: 11 }}>{sampleNotice}</div>
+              ) : null}
+            </div>
+          )}
+          <div
+            style={{
+              height: 26,
+              flexShrink: 0,
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "0 14px",
+              borderTop: "1px solid #f3f4f6",
+              color: "#a2a0ae",
+              fontSize: 10,
+            }}
+          >
+            <span style={{ whiteSpace: "nowrap" }}>{runningPanel ? "运行中 1" : "未运行"}</span>
+            <span>·</span>
+            <span style={{ whiteSpace: "nowrap" }}>{panels.length} 个插件</span>
+            <span style={{ flex: 1 }} />
+            <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+              {availableAdapters} 个软件环境可用
+            </span>
+          </div>
+        </main>
       </div>
-      )}
     </div>
   );
 }

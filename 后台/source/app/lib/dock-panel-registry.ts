@@ -6,9 +6,13 @@ import { packageInstallStatus } from "./package-install-status";
 const PLUGIN_STATIC_RUNTIME_PREFIX = "/api/v2/packages/runtime/static/";
 
 export const DOCK_PANEL_TAB_PREFIX = "plugin:" as const;
+export const BUILTIN_HUB_TAB_PREFIX = "builtin:" as const;
 export const DOCK_PANEL_PINS_STORAGE_KEY = "xiaoluo.dock.panel-pins";
 export const DOCK_PANEL_PINS_CHANGED_EVENT = "xiaoluo:dock-panel-pins-changed";
 export const DOCK_TAB_STORAGE_KEY = "xiaoluo.dock.tab";
+
+/** 内置应用：不打包、不跑进程，直接用 OS 自己的编辑器面板 */
+export type BuiltinHubApp = "prototype" | "mindmap";
 
 export interface DockPanelDescriptor {
   /** `plugin:<packageKey>/<panelId>` */
@@ -20,6 +24,39 @@ export interface DockPanelDescriptor {
   panelId: string;
   /** 未授予 token 的静态运行地址；由 PluginRuntimeFrame 换成 session 地址 */
   runtimeUrl: string | null;
+  /** 缺省即插件面板；builtin 走前端内置编辑器，不加载 iframe */
+  kind?: "plugin" | "builtin";
+  builtinId?: BuiltinHubApp;
+}
+
+/** 原型 / 导图已从工作台独立成应用，只在插件台运行 */
+export const BUILTIN_DOCK_PANELS: DockPanelDescriptor[] = [
+  {
+    tabId: `${BUILTIN_HUB_TAB_PREFIX}prototype`,
+    title: "原型",
+    packageName: "小逻内置应用",
+    packageId: "builtin.prototype",
+    packageKey: "builtin",
+    panelId: "prototype",
+    runtimeUrl: null,
+    kind: "builtin",
+    builtinId: "prototype",
+  },
+  {
+    tabId: `${BUILTIN_HUB_TAB_PREFIX}mindmap`,
+    title: "导图",
+    packageName: "小逻内置应用",
+    packageId: "builtin.mindmap",
+    packageKey: "builtin",
+    panelId: "mindmap",
+    runtimeUrl: null,
+    kind: "builtin",
+    builtinId: "mindmap",
+  },
+];
+
+export function isBuiltinHubTab(tab: string | null | undefined) {
+  return Boolean(tab && tab.startsWith(BUILTIN_HUB_TAB_PREFIX));
 }
 
 interface DeclaredPanel {
@@ -103,6 +140,21 @@ export function allPluginDockPanels(
   packages: InstalledPackage[],
 ): DockPanelDescriptor[] {
   return packages.flatMap(pluginDockPanels);
+}
+
+/** 插件台候选：内置应用（原型 / 导图）排在插件面板前面 */
+export function hubDockPanels(
+  packages: InstalledPackage[],
+): DockPanelDescriptor[] {
+  return [...BUILTIN_DOCK_PANELS, ...allPluginDockPanels(packages)];
+}
+
+export function findDockPanel(
+  packages: InstalledPackage[],
+  tabId: string | null | undefined,
+): DockPanelDescriptor | null {
+  if (!tabId) return null;
+  return hubDockPanels(packages).find((panel) => panel.tabId === tabId) ?? null;
 }
 
 export function readDockPanelPins(): string[] {

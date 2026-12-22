@@ -9,6 +9,9 @@ export const messageTime = () =>
 
 export const createIntentPlan = (intent: string): IntentPlan => ({
   goal: intent.length > 42 ? `${intent.slice(0, 42)}…` : intent,
+  deliverables: [intent.trim().slice(0, 160)].filter(Boolean),
+  constraints: [],
+  acceptance: [],
   estimate: "预计 4 个节点 · 约 6–9 分钟",
   warning: "视频节点需要在执行前确认画幅与时长。",
   tasks: [

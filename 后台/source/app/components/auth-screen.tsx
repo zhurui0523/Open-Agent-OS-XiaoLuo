@@ -145,9 +145,9 @@ export function AuthScreen({
 
   const title =
     mode === "login"
-      ? "登录小逻Agent OS"
+      ? "登录open AI agent OS"
       : mode === "register"
-        ? "创建小逻Agent OS 账号"
+        ? "创建open AI agent OS 账号"
         : recoveryStep === "reset"
           ? "设置新密码"
           : recoveryStep === "complete"

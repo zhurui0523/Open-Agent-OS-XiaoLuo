@@ -19,3 +19,5 @@ model:qwen3-8b,local-model,客户端/source/desktop/local-ai/manifest.mjs,本地
 model:qwen3.8-27b,local-model,客户端/source/desktop/local-ai/manifest.mjs,本地模型清单
 model:qwen3.8-max,local-model,客户端/source/desktop/local-ai/manifest.mjs,本地模型清单
 model:wan2.2-ti2v-5b,local-model,客户端/source/desktop/local-ai/manifest.mjs,本地模型清单
+package-kind:archive,package,app/lib/package-contract.ts,包类型
+package-kind:local-dir,package,app/lib/package-contract.ts,包类型

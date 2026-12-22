@@ -3,8 +3,7 @@
 import {
   ListChecks,
   MousePointer2,
-  PanelsTopLeft,
-  WandSparkles,
+  Share2,
 } from "lucide-react";
 import type { AppView } from "../types";
 import { IconButton } from "./icon-button";
@@ -12,20 +11,16 @@ import { IconButton } from "./icon-button";
 interface CanvasToolbarProps {
   currentView: AppView;
   activeTool: string;
-  drawerOpen: boolean;
   onToolChange: (tool: string) => void;
   onToggleMultiSelect: () => void;
-  onToggleDrawer: () => void;
   onNavigate: (view: AppView) => void;
 }
 
 export function CanvasToolbar({
   currentView,
   activeTool,
-  drawerOpen,
   onToolChange,
   onToggleMultiSelect,
-  onToggleDrawer,
   onNavigate,
 }: CanvasToolbarProps) {
   function chooseCanvasTool(tool: string) {
@@ -56,18 +51,12 @@ export function CanvasToolbar({
       </IconButton>
       <span className="tool-separator" />
       <IconButton
-        label="进入灵境画布"
-        active={currentView === "canvas"}
-        onClick={() => onNavigate("canvas")}
+        label="共享画布"
+        onClick={() =>
+          window.dispatchEvent(new CustomEvent("xiaoluo:share-canvas"))
+        }
       >
-        <WandSparkles size={18} />
-      </IconButton>
-      <IconButton
-        label={drawerOpen ? "收起画布管理" : "打开画布管理"}
-        active={currentView === "canvas" && drawerOpen}
-        onClick={onToggleDrawer}
-      >
-        <PanelsTopLeft size={18} />
+        <Share2 size={18} />
       </IconButton>
     </nav>
   );

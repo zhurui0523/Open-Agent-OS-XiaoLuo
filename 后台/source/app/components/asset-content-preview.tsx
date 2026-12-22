@@ -288,7 +288,7 @@ export function AssetContentPreview({
   if (kind === "audio") {
     return <AudioPlayer src={contentUrl} title={name} />;
   }
-  if (kind === "text" || format?.preview === "text") {
+  if (kind === "text" || kind === "project" || format?.preview === "text") {
     return <TextPreview url={contentUrl} name={name} />;
   }
   if (mimeType.split(";")[0] === "application/pdf") {

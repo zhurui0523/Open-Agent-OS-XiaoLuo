@@ -17,6 +17,7 @@ import { dispatchKernelRun } from "../../../../lib/kernel-worker";
 import { pollGenerationJob } from "../../../../lib/model-async-jobs";
 import { mysqlNow } from "../../../../lib/mysql";
 import { purgeExpiredTrashedAssets } from "../../../../lib/asset-trash-cleanup";
+import { ensureOutboxConsumer } from "../../../../lib/outbox-consumer";
 
 function authorizeWorker(request: Request) {
   const configured = process.env.RUNTIME_WORKER_TOKEN?.trim();
@@ -38,6 +39,14 @@ function workerInstanceId() {
     "sites-scheduler"
   ).slice(0, 160);
 }
+
+// 多任务并行：同一进程内正在推进的 run（一次 tick 不再串行等待上一个 run 结束）。
+// 租约仍然兜住跨进程重复派发，这里只是避免自己重复拉起同一 run。
+const inFlightRuns = new Map<string, Promise<unknown>>();
+const maxConcurrentRuns = Math.max(
+  1,
+  Number.parseInt(process.env.KERNEL_RUN_CONCURRENCY ?? "6", 10) || 6,
+);
 
 async function recordHeartbeat(
   status: "healthy" | "degraded",
@@ -70,6 +79,7 @@ async function recordHeartbeat(
 export async function POST(request: Request) {
   try {
     authorizeWorker(request);
+    ensureOutboxConsumer();
     const db = await getDb();
     const now = mysqlNow();
     const trashCleanup = await purgeExpiredTrashedAssets({
@@ -99,18 +109,26 @@ export async function POST(request: Request) {
       status: string;
       error?: string;
     }> = [];
-    for (const job of dueJobs) {
-      try {
+    const jobSettled = await Promise.allSettled(
+      dueJobs.map(async (job) => {
         const result = await pollGenerationJob(job.id, job.workspaceId);
-        jobResults.push({ id: job.id, status: result.status });
-      } catch (error) {
+        return { id: job.id, status: result.status };
+      }),
+    );
+    jobSettled.forEach((item, index) => {
+      if (item.status === "fulfilled") {
+        jobResults.push(item.value);
+      } else {
         jobResults.push({
-          id: job.id,
+          id: dueJobs[index].id,
           status: "failed",
-          error: error instanceof Error ? error.message : "异步任务查询失败",
+          error:
+            item.reason instanceof Error
+              ? item.reason.message
+              : "异步任务查询失败",
         });
       }
-    }
+    });
 
     const runnable = await db
       .select({
@@ -141,16 +159,31 @@ export async function POST(request: Request) {
       error?: string;
     }> = [];
     for (const run of runnable) {
-      try {
-        const result = await dispatchKernelRun(run.id, run.createdBy);
-        runResults.push({ id: run.id, status: result.run.status });
-      } catch (error) {
-        runResults.push({
-          id: run.id,
-          status: "failed",
-          error: error instanceof Error ? error.message : "内核运行失败",
-        });
+      // 已在推进的 run 不重复拉起；并发上限用 KERNEL_RUN_CONCURRENCY 调
+      if (inFlightRuns.has(run.id)) {
+        runResults.push({ id: run.id, status: "in_flight" });
+        continue;
       }
+      if (inFlightRuns.size >= maxConcurrentRuns) {
+        runResults.push({ id: run.id, status: "deferred" });
+        continue;
+      }
+      // 并行派发，不在 tick 里等整条工作流跑完：长任务几分钟，
+      // 串行会让第二个 run 一直排队等第一个结束
+      const pending = dispatchKernelRun(run.id, run.createdBy)
+        .then((result) => result.run.status)
+        .catch((error) => {
+          console.error(
+            `[inproc-scheduler] run ${run.id} dispatch failed:`,
+            error instanceof Error ? error.message : error,
+          );
+          return "failed";
+        })
+        .finally(() => {
+          inFlightRuns.delete(run.id);
+        });
+      inFlightRuns.set(run.id, pending);
+      runResults.push({ id: run.id, status: "dispatched" });
     }
     await recordHeartbeat("healthy", {
       checkedAt: new Date().toISOString(),

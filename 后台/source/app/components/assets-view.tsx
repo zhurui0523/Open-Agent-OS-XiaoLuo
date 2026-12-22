@@ -3,6 +3,7 @@
 import {
   Archive,
   AudioLines,
+  Clapperboard,
   Clock3,
   ChevronRight,
   Download,
@@ -38,7 +39,7 @@ import { AssetContentPreview } from "./asset-content-preview";
 import { useAppDialog } from "./app-dialog";
 import { IconButton } from "./icon-button";
 import {
-  ASSET_TRASH_RETENTION_HOURS,
+  ASSET_TRASH_RETENTION_DAYS,
   assetTrashExpiresAt,
   assetTrashRemainingLabel,
 } from "../lib/asset-trash-policy";
@@ -52,6 +53,7 @@ const filters: Array<{ id: "all" | "programs" | AssetKind; label: string }> = [
   { id: "audio", label: "音频" },
   { id: "document", label: "文档" },
   { id: "text", label: "文本" },
+  { id: "project", label: "工程" },
   { id: "programs", label: "程序库" },
   { id: "archive", label: "压缩包" },
 ];
@@ -63,6 +65,7 @@ const typeLabel: Record<AssetKind, string> = {
   audio: "音频",
   document: "文档",
   archive: "压缩包",
+  project: "工程",
   other: "文件",
 };
 
@@ -110,6 +113,7 @@ function AssetGlyph({ kind, size = 28 }: { kind: AssetKind; size?: number }) {
   if (kind === "video") return <Video size={size} />;
   if (kind === "audio") return <AudioLines size={size} />;
   if (kind === "archive") return <Archive size={size} />;
+  if (kind === "project") return <Clapperboard size={size} />;
   if (kind === "document" || kind === "text") return <FileText size={size} />;
   return <FileIcon size={size} />;
 }
@@ -270,11 +274,14 @@ export function AssetsView({
   }
 
   async function removeProgram(prog: ProgramMeta) {
-    const ok = await dialog.confirm("程序「" + prog.name + "」将被永久删除，此操作不能撤销。", {
-      title: "删除程序",
-      confirmText: "永久删除",
-      tone: "danger",
-    });
+    const ok = await dialog.confirm(
+      "程序「" + prog.name + "」将移入回收站，保留 30 天，可在回收站恢复。",
+      {
+        title: "删除程序",
+        confirmText: "移到回收站",
+        tone: "danger",
+      },
+    );
     if (!ok) return;
     await programStore.remove(prog.id);
     setProgramsNonce((v) => v + 1);
@@ -429,15 +436,6 @@ export function AssetsView({
           ))}
           <button
             type="button"
-            role="tab"
-            aria-selected={trash}
-            className={trash ? "is-active is-trash" : "is-trash"}
-            onClick={() => setTrash(true)}
-          >
-            <Trash2 size={13} /> 回收站
-          </button>
-          <button
-            type="button"
             className={favoriteOnly ? "is-active" : ""}
             onClick={() => setFavoriteOnly((current) => !current)}
           >
@@ -469,9 +467,9 @@ export function AssetsView({
         <div className="file-trash-retention-notice" role="status">
           <Clock3 size={18} aria-hidden="true" />
           <div>
-            <strong>回收站文件保留 {ASSET_TRASH_RETENTION_HOURS} 小时</strong>
+            <strong>回收站文件保留 {ASSET_TRASH_RETENTION_DAYS} 天</strong>
             <span>
-              文件进入回收站满 {ASSET_TRASH_RETENTION_HOURS} 小时后会自动永久删除，
+              文件进入回收站满 {ASSET_TRASH_RETENTION_DAYS} 天后会自动永久删除，
               同时清理对应的本地或 OSS 文件；永久删除后无法恢复。
             </span>
           </div>
@@ -737,7 +735,7 @@ export function AssetsView({
               <div><dt>版本</dt><dd>v{programDetail.version}</dd></div>
               <div><dt>更新时间</dt><dd>{formatDate(programDetail.updatedAt)}</dd></div>
             </dl>
-            <div style={{ marginTop: 10, fontSize: 12, color: "#6b7280" }}>文件清单（点开看代码）</div>
+            <div style={{ marginTop: 10, fontSize: 12, color: "#726f80" }}>文件清单（点开看代码）</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6, maxHeight: 340, overflowY: "auto" }}>
               {programDetail.contents.map((f) => (
                 <details key={f.path} style={{ border: "1px solid #eef0f3", borderRadius: 8, padding: "6px 8px" }}>

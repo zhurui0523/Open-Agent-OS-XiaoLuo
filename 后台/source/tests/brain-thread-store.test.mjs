@@ -81,6 +81,27 @@ test("归档裁剪：保留最近 2 条，其余进 .archive，seq 不重编、�
   assert.equal(last[0].seq, 7, "裁剪后 seq 必须继续往后走，不能回退覆盖旧历史");
 });
 
+test("归档裁剪保住 UI 投影：旧卡片不会因为 ui_replace 被搬走而消失", async () => {
+  await LOG.appendThreadEvents("u1", "conv-ui", [
+    { type: "ui_replace", payload: { items: [{ id: "a", content: "第一张卡" }] } },
+  ]);
+  for (const text of ["一", "二", "三", "四"]) {
+    await LOG.appendThreadEvents("u1", "conv-ui", [
+      { type: "messages_append", payload: { items: [{ role: "user", content: text }] } },
+      { type: "ui_upsert", payload: { items: [{ id: `m-${text}`, content: text }] } },
+    ]);
+  }
+  const before = LOG.rebuildThread((await LOG.readThreadEvents("u1", "conv-ui")).events);
+  assert.equal(before.uiMessages.length, 5);
+
+  const res = await STORE.compactThreadEvents("u1", "conv-ui", 2);
+  assert.equal(res.kept, 3, "保留 2 条业务事件 + 1 条 UI 快照");
+  const after = LOG.rebuildThread((await LOG.readThreadEvents("u1", "conv-ui")).events);
+  assert.equal(after.uiMessages.length, 5, "裁剪后 UI 仍然完整");
+  assert.equal(after.uiMessages[0].id, "a");
+  assert.deepEqual(after.messages.map((m) => m.content), ["四"], "消息段仍按 keepLast 截断");
+});
+
 test("坏行：检索跳过、裁剪归档，不把整个线程判坏", async () => {
   const file = LOG.threadEventPath("u1", "conv-a");
   const raw = await import("node:fs/promises").then((m) => m.readFile(file, "utf8"));

@@ -1,0 +1,106 @@
+{
+  "stage": "P8.3",
+  "generatedAt": "2026-11-18T17:52:42.912Z",
+  "baseUrl": "http://127.0.0.1:3000",
+  "thresholds": {
+    "p95Ms": 800,
+    "p99Ms": 1500,
+    "errorRate": 0.01,
+    "fiveHundredRate": 0,
+    "minRps": 20
+  },
+  "summary": {
+    "scenarios": 3,
+    "totalRequests": 43922,
+    "failures": 0,
+    "passed": true
+  },
+  "scenarios": [
+    {
+      "name": "公共协议目录",
+      "route": "/api/v2/protocols",
+      "concurrency": 50,
+      "elapsedSec": 12.01,
+      "requests": 36518,
+      "rps": 3040.6,
+      "errorRate": 0,
+      "fiveHundred": 0,
+      "latencyMs": {
+        "min": 3,
+        "p50": 16,
+        "p95": 23,
+        "p99": 30,
+        "max": 61
+      },
+      "statuses": {
+        "200": 36518
+      }
+    },
+    {
+      "name": "Marketplace 读取",
+      "route": "/api/v2/marketplace",
+      "concurrency": 30,
+      "elapsedSec": 12.06,
+      "requests": 3324,
+      "rps": 275.6,
+      "errorRate": 0.0033,
+      "fiveHundred": 0,
+      "latencyMs": {
+        "min": 4,
+        "p50": 108,
+        "p95": 120,
+        "p99": 131,
+        "max": 156
+      },
+      "statuses": {
+        "200": 3313,
+        "401": 11
+      }
+    },
+    {
+      "name": "开发者概览（API Key + DB）",
+      "route": "/api/v2/developer/overview?workspaceId=7573a7c4-3612-453e-8e3d-2f855cbca2c5",
+      "concurrency": 20,
+      "elapsedSec": 12.03,
+      "requests": 4080,
+      "rps": 339.1,
+      "errorRate": 0.0025,
+      "fiveHundred": 0,
+      "latencyMs": {
+        "min": 14,
+        "p50": 58,
+        "p95": 70,
+        "p99": 75,
+        "max": 88
+      },
+      "statuses": {
+        "200": 4070,
+        "401": 10
+      }
+    }
+  ],
+  "reliability": {
+    "kernelBoundary": {
+      "runs": 30,
+      "allUnauthorized": true,
+      "statuses": [
+        401
+      ]
+    },
+    "protocolCatalog": {
+      "runs": 20,
+      "allTenProtocols": true,
+      "counts": [
+        10
+      ]
+    },
+    "marketplaceRead": {
+      "runs": 20,
+      "allNonEmpty": true,
+      "itemCounts": [
+        1
+      ]
+    }
+  },
+  "failures": []
+}

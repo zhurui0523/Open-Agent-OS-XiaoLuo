@@ -30,7 +30,7 @@ test("panel entry is only appended when it stays inside the plugin static direct
   assert.match(contract, /entry 只能指向插件内的 html 页面/);
 });
 
-test("pinned plugin tabs live in the hub header and run the panel in place", async () => {
+test("plugin list on the left switches the runtime on the right", async () => {
   const [dock, hub, canvasView, styles] = await Promise.all([
     source("app/components/brain-result-dock.tsx"),
     source("app/components/plugins-hub-panel.tsx"),
@@ -46,16 +46,20 @@ test("pinned plugin tabs live in the hub header and run the panel in place", asy
   assert.doesNotMatch(dock, /toggleDockPanelPin/);
   assert.match(dock, /export type DockTab = BuiltinDockTab;/);
 
-  // 页签摆在插件台标题右边，点它在本屏运行那块面板，再点一次回清单
+  // 左侧插件列表只负责切换，点击直接在本屏运行；右侧整块是运行区
+  assert.match(hub, /aria-label="插件列表"/);
+  assert.match(hub, /aria-label="插件运行区"/);
   assert.match(hub, /panels\.filter\(\(panel\) => pinnedTabIds\.has\(panel\.tabId\)\)/);
-  assert.match(hub, /aria-label="已固定插件页签"/);
-  assert.match(hub, /onRunningTabIdChange\(running \? null : panel\.tabId\)/);
+  assert.match(hub, /onClick=\{\(\) => runPanel\(panel\)\}/);
   assert.match(hub, /runningPanel \? \(/);
   assert.match(hub, /<PluginRuntimeFrame/);
   assert.match(hub, /className="plugin-runtime-content hub-plugin-runtime"/);
-  // 「打开」也留在本屏：没固定先固定，再就地运行
-  assert.match(hub, /if \(!pinnedTabIds\.has\(panel\.tabId\)\) toggleDockPanelPin\(panel\.tabId\);/);
-  assert.match(hub, /onClick=\{\(\) => runPanel\(panel\)\}/);
+  // 运行入口不再依赖“固定”这个前置动作
+  assert.doesNotMatch(hub, /toggleDockPanelPin/);
+  assert.doesNotMatch(hub, /aria-label="已固定插件页签"/);
+  // 软件环境收进左栏底部，不再占主区域
+  assert.match(hub, /软件环境/);
+  assert.match(hub, /bridgeExpanded/);
   // 就地运行要用画布同一份引用上下文
   assert.match(canvasView, /assetContexts=\{dockPanelAssetContexts\}/);
   assert.match(canvasView, /textContexts=\{dockPanelTextContexts\}/);
@@ -67,6 +71,25 @@ test("pinned plugin tabs live in the hub header and run the panel in place", asy
   // 旧的「交给结果面板承载」那条路要断干净
   assert.doesNotMatch(canvasView, /openDockPanelFromHub|onOpenPanel=/);
   assert.doesNotMatch(styles, /\.dock-plugin-panel|\.dock-plugin-runtime/);
+});
+
+test("plugin capability grants live in settings, not in the runtime console", async () => {
+  const [hub, settings, capabilityPanel] = await Promise.all([
+    source("app/components/plugins-hub-panel.tsx"),
+    source("app/components/settings-center.tsx"),
+    source("app/components/plugin-capabilities-panel.tsx"),
+  ]);
+
+  // 运行页只放运行入口，授权明细从设置里的独立分类进入
+  assert.doesNotMatch(hub, /插件能力授权/);
+  assert.doesNotMatch(hub, /PluginCapabilitiesPanel/);
+  assert.match(settings, /"agent-ops"/);
+  assert.match(settings, /<span>Agent 与权限<\/span>/);
+  assert.match(settings, /tab === "agent-ops" &&/);
+  assert.match(settings, /<PluginCapabilitiesPanel \/>/);
+  assert.match(capabilityPanel, /插件能力授权/);
+  assert.match(capabilityPanel, /frameless = false/);
+  assert.match(capabilityPanel, /frameless \? undefined :/);
 });
 
 test("canvas and capability centre both expose the pin action", async () => {
@@ -87,7 +110,7 @@ test("canvas and capability centre both expose the pin action", async () => {
   assert.match(capabilityView, /固定到插件台/);
 });
 
-test("sandbox preview is the left pane and code the right in one tab", async () => {
+test("code page restores browser preview left and code right with collapse", async () => {
   const [dock, styles, canvasView, brainPanel] = await Promise.all([
     source("app/components/brain-result-dock.tsx"),
     source("app/globals.css"),
@@ -96,64 +119,39 @@ test("sandbox preview is the left pane and code the right in one tab", async () 
   ]);
 
   assert.doesNotMatch(dock, /\{ tab: "preview", label:/);
-  assert.match(dock, /tab === "code" \? \(/);
+  // 浏览器独占左区；代码与面板收进右侧同一块区域，用「面板 / 代码」切换
   assert.match(dock, /<CodeCard/);
-  assert.match(dock, /<SandboxFrame preview=\{sandboxDoc\} fill/);
-  // flex 顺序即 DOM 顺序：预览栏必须排在代码栏前面
-  const previewPane = dock.indexOf("<header>沙箱预览</header>");
-  const codePane = dock.indexOf("<header>代码</header>");
-  assert.ok(previewPane > -1 && codePane > -1 && previewPane < codePane);
-  // 预览页签删除后，旧 localStorage 记录必须落到合并页而不是空白页
-  assert.match(dock, /if \(tab === "preview"\) return "code";/);
+  assert.match(dock, /className="dock-code-area"/);
+  assert.match(styles, /\.dock-code-pane-preview \{/);
+  const previewPane = dock.indexOf('className="dock-code-pane dock-code-pane-preview"');
+  const rail = dock.indexOf('className="dock-panel-rail"');
+  assert.ok(previewPane >= 0 && rail > previewPane, "浏览器在左，代码/面板同区在右");
+  assert.doesNotMatch(dock, /dock-code-split/);
+  assert.doesNotMatch(dock, /dock-code-toggle/);
+  assert.doesNotMatch(dock, /dock-code-divider/);
+  // 右侧同一块区域顶部：面板 / 代码切换，代码落在红框位置
+  assert.match(dock, /className="dock-rail-tabs"/);
+  assert.match(dock, /aria-label="右侧区域切换"/);
+  assert.match(dock, /railPane === "panel"/);
+  assert.match(dock, /railPane === "code"/);
+  assert.match(dock, /setRailPane\("code"\)/);
+  assert.match(dock, /RAIL_PANE_STORAGE_KEY = "xiaoluo\.dock-rail-pane"/);
+  assert.match(styles, /\.dock-rail-tabs \{/);
+  assert.match(styles, /\.dock-rail-tab\.is-active \{/);
+  assert.match(styles, /\.dock-rail-code \{/);
+  // 预览统一走原来的内嵌浏览器，不再另造沙箱空态
+  assert.match(dock, /<BrowserFrame[\s\S]{0,120}?preview=\{runtimePreview \?\? sandboxDoc \?\? undefined\}/);
+  assert.doesNotMatch(dock, /<SandboxFrame/);
+  assert.doesNotMatch(dock, /workbench-pane-split|workbench-preview-empty|workbench-pane-label/);
+  // 旧预览/运行页签仍映射到代码，不会打开空白页
+  assert.match(dock, /preview: "code"/);
+  assert.match(dock, /runtime: "code"/);
   assert.match(dock, /normalizeDockTab\(readStoredDockTab\(\)\)/);
-  assert.match(styles, /\.dock-code-split \{/);
-  assert.match(styles, /@container \(max-width: 760px\)/);
-  assert.match(styles, /grid-template-rows: minmax\(0, 1fr\)/);
   assert.match(canvasView, /const openBrainDock = useCallback\(\(\) =>/);
   assert.doesNotMatch(brainPanel, /onOpenResult\("preview"\)/);
 });
 
-test("one button collapses and restores the code pane", async () => {
-  const [dock, styles] = await Promise.all([
-    source("app/components/brain-result-dock.tsx"),
-    source("app/globals.css"),
-  ]);
-
-  assert.match(dock, /className=\{"dock-code-split" \+ \(codeCollapsed \? " is-code-collapsed" : ""\)\}/);
-  assert.match(dock, /className="dock-code-toggle"/);
-  assert.match(dock, /aria-expanded=\{!codeCollapsed\}/);
-  assert.match(dock, /aria-label=\{codeCollapsed \? "放开代码栏" : "收起代码栏"\}/);
-  assert.match(dock, /setCodeCollapsed\(\(collapsed\) => !collapsed\)/);
-  // 开关在预览栏之后、代码栏之前，就是那条分界位
-  const toggle = dock.indexOf('className="dock-code-toggle"');
-  assert.ok(toggle > dock.indexOf("<header>沙箱预览</header>"));
-  assert.ok(toggle < dock.indexOf("<header>代码</header>"));
-
-  // 状态存下来，刷新后仍是上次那一面
-  assert.match(dock, /window\.localStorage\.getItem\(CODE_PANE_STORAGE_KEY\) === "1"/);
-  assert.match(dock, /window\.localStorage\.setItem\(CODE_PANE_STORAGE_KEY, codeCollapsed \? "1" : "0"\)/);
-
-  // 老板不要拖动：指针捕获、比例、拖动期间的 body class 全部不能留
-  assert.doesNotMatch(dock, /onPointerDown|setPointerCapture|clampCodeSplit|moveCodeSplit/);
-  assert.doesNotMatch(dock, /--dock-code-split|is-resizing-dock-split/);
-  assert.doesNotMatch(styles, /--dock-code-split|is-resizing-dock-split/);
-
-  // 收起只压宽度，栏位不卸载，CodeCard 的选中文件与未提交编辑都保住
-  assert.match(
-    styles,
-    /\.dock-code-split\.is-code-collapsed > \.dock-code-pane:last-child \{\s*flex: 0 0 0;\s*padding: 0;\s*visibility: hidden;/,
-  );
-  assert.match(styles, /\.dock-code-toggle \{[\s\S]*?cursor: pointer;/);
-  assert.match(styles, /\.dock-code-divider::after \{[\s\S]*?left: 11px;/);
-
-  // 窄容器上下堆叠：开关还在，分隔线转成横线
-  assert.match(
-    styles,
-    /@container \(max-width: 760px\) \{[\s\S]*?\.dock-code-divider::after \{\s*top: 17px;/,
-  );
-});
-
-test("the plugins hub is its own surface and pins panels into the result dock", async () => {
+test("the plugins hub is its own surface and runs panels in place", async () => {
   const [dock, hub, canvasView] = await Promise.all([
     source("app/components/brain-result-dock.tsx"),
     source("app/components/plugins-hub-panel.tsx"),
@@ -166,56 +164,112 @@ test("the plugins hub is its own surface and pins panels into the result dock", 
   assert.match(hub, /aria-label="插件台"/);
   assert.match(hub, /panels\.length === 0 \?/);
   assert.match(hub, /安装示例面板插件/);
-  assert.match(hub, /onClick=\{\(\) => toggleDockPanelPin\(panel\.tabId\)\}/);
   assert.match(hub, /onInstallSample \? \(/);
 
-  // 未固定的面板没有页签，「打开」先固定再在本屏跑起来 —— 这一步整个留在插件台内部
-  assert.match(
-    hub,
-    /if \(!pinnedTabIds\.has\(panel\.tabId\)\) toggleDockPanelPin\(panel\.tabId\);/,
-  );
+  // 点击左侧插件直接在本屏跑起来，不再有“先固定、再打开”的前置步骤
+  assert.match(hub, /onClick=\{\(\) => runPanel\(panel\)\}/);
+  assert.doesNotMatch(hub, /toggleDockPanelPin/);
   assert.match(canvasView, /runningTabId=\{hubRunningTabId\}/);
-  assert.match(canvasView, /allPluginDockPanels\(os\.packages\)/);
+  assert.match(canvasView, /hubDockPanels\(os\.packages\)/);
   assert.match(canvasView, /panels=\{availableDockPanels\}/);
   assert.match(canvasView, /onInstallSample=\{installSampleDockPanelPlugin\}/);
   assert.match(canvasView, /\/samples\/xiaoluo-dock-panel-demo\.zip/);
 });
 
-test("the plugins hub opens from the float bar and takes the screen from the dock", async () => {
-  const [dock, hub, canvasView, appShell, floatBar, styles] = await Promise.all([
+test("the plugins hub is a canvas screen whose state is owned by the shell", async () => {
+  const [dock, hub, canvasView, appShell, styles, registry] = await Promise.all([
     source("app/components/brain-result-dock.tsx"),
     source("app/components/plugins-hub-panel.tsx"),
     source("app/components/canvas-view.tsx"),
     source("app/components/app-shell.tsx"),
-    source("app/components/canvas-float-bar.tsx"),
     source("app/globals.css"),
+    source("app/lib/dock-panel-registry.ts"),
   ]);
 
-  // 页签栏照旧，这一栏叫 浏览器（和它自己的空状态标题一致）
-  assert.match(dock, /\{ tab: "browser", label: "浏览器"/);
-  assert.match(dock, /\{ tab: "memory", label: "记忆".*toggle: true \}/);
-  assert.match(dock, /\{ tab: "mcp", label: "MCP"/);
-  assert.match(dock, /\{ tab: "services", label: "服务"/);
+  // 顶部整条页签栏已移除：不再有「开发」页签，也没有右侧关闭按钮
+  assert.doesNotMatch(dock, /const BUILTIN_TABS/);
+  assert.doesNotMatch(dock, /\{ tab: "code", label: "开发"/);
+  assert.doesNotMatch(dock, /\{ tab: "panel", label: "面板"/);
+  assert.doesNotMatch(dock, /\{ tab: "runtime", label:/);
+  assert.doesNotMatch(dock, /aria-label="关闭小逻工作台"/);
+  assert.doesNotMatch(dock, /gridTemplateColumns: "1fr auto 1fr"/);
+  assert.match(dock, /className="dock-panel-rail"/);
+  assert.match(dock, /aria-label="面板：执行、上下文与产物"/);
+  assert.match(dock, /PANEL_PANE_STORAGE_KEY = "xiaoluo\.dock-panel-pane"/);
+  assert.match(dock, /className="dock-panel-toggle"/);
+  assert.match(dock, /aria-label=\{panelCollapsed \? "显示面板" : "收起面板"\}/);
+  assert.match(dock, /dock-workspace-split/);
+  assert.match(dock, /const RAIL_GROUPS[\s\S]*?label: "执行"/);
+  assert.match(dock, /const RAIL_GROUPS[\s\S]*?label: "上下文"/);
+  assert.match(dock, /const RAIL_GROUPS[\s\S]*?label: "产物"/);
+  assert.match(dock, /label: "Agent"/);
+  assert.match(dock, /label: "技能"/);
+  assert.match(dock, /label: "工具"/);
+  assert.match(dock, /label: "记忆"/);
+  assert.match(dock, /label: "引用"/);
+  assert.match(registry, /title: "原型"/);
+  assert.match(registry, /title: "导图"/);
+  assert.match(dock, /label: "文档"/);
+  assert.match(dock, /label: "截图"/);
+  // 九项收进「面板」这一页，纵向分组，不再弹窗
+  assert.match(dock, /aria-label="执行、上下文与产物"/);
+  assert.match(dock, /mainTab === "panel"[\s\S]*?RAIL_GROUPS\.map/);
+  assert.match(dock, /maxWidth: 880/);
+  // 面板同屏在代码右侧：三栏分栏、窄栏滚动、可收起
+  assert.match(styles, /\.dock-workspace-split \{/);
+  assert.match(styles, /\.dock-workspace-main \{/);
+  assert.match(styles, /\.dock-panel-rail \{/);
+  assert.match(styles, /\.dock-workspace-split\.is-panel-collapsed > \.dock-panel-rail \{/);
+  assert.match(styles, /\.dock-panel-divider \{/);
+  assert.match(styles, /\.dock-panel-toggle \{/);
+  // 面板内容左边缘与顶部页签文字对齐，不再整体居中
+  assert.match(dock, /padding: "16px 24px 24px"/);
+  assert.doesNotMatch(dock, /margin: "0 auto"/);
+  assert.doesNotMatch(dock, /gridTemplateColumns: "repeat\(3, minmax\(0, 1fr\)\)"/, "旧的三列弹窗应已删除");
+  assert.doesNotMatch(dock, /railMenuOpen/);
+  // 服务台从运行页移进面板页；代码页右侧内嵌预览
+  assert.match(dock, /暂无运行中的服务/);
+  assert.match(dock, /启动后可直接点「预览」/);
+  assert.doesNotMatch(dock, /服务台（\{services\.length\}）/, "旧的服务台顶栏应已移走");
+  // 上下文走右侧抽屉，不再切走代码/运行主区
+  assert.match(dock, /contextSection === "memory"/);
+  // 记忆要读本地真相 + 服务端镜像，不能只读 localStorage 空壳
+  assert.match(dock, /HybridMemoryStore/);
+  assert.match(dock, /HttpMemoryMirror/);
+  // 旧的浏览器/服务/原型/导图/记忆/MCP 页签不再作为独立入口
+  assert.doesNotMatch(dock, /\{ tab: "(browser|prototype|mindmap|memory|mcp|services)"/);
+  assert.doesNotMatch(dock, /创建工厂/);
+  assert.doesNotMatch(dock, /SIDE_ENTRIES/);
+  // 代码页恢复浏览器左 / 代码右的同屏布局；不再单独占一个运行页
+  assert.match(dock, /className="dock-code-area"/);
+  assert.match(dock, /<BrowserFrame[\s\S]{0,120}?preview=\{runtimePreview \?\? sandboxDoc \?\? undefined\}/);
+  assert.doesNotMatch(dock, /workbench-pane-split/);
+  assert.doesNotMatch(dock, /<header>沙箱预览<\/header>/);
+  // 原型 / 导图已独立成应用，在插件台内运行
+  assert.match(hub, /<PrototypeView/);
+  assert.match(hub, /<MindmapView/);
+  // 面板数据：Agent/技能/引用/文档/截图都来自画布同一份任务上下文
+  assert.match(dock, /agentEntries/);
+  assert.match(dock, /skillEntries/);
+  assert.match(dock, /referenceEntries/);
+  assert.match(dock, /documentArtifacts/);
+  assert.match(dock, /imageArtifacts/);
+  assert.match(canvasView, /plan=\{os\.plan\}/);
+  assert.match(canvasView, /messages=\{os\.messages\}/);
+  assert.match(canvasView, /nodes=\{os\.nodes\}/);
+  assert.match(canvasView, /capabilities=\{os\.capabilities\}/);
 
   // 两块都是占满画布区的一屏，开一个就关另一个，不会叠在一起
   assert.match(hub, /position: "absolute",[\s\S]*?zIndex: 40,/);
   assert.match(canvasView, /\{pluginsHubOpen && \(/);
-  // 开关状态在壳上：浮条要常驻到别的屏，画布一卸载就不能再自己拿着
+  // 开关状态在壳上：画布一卸载也不能把插件台状态带走
   assert.match(appShell, /const \[pluginsHubOpen, setPluginsHubOpen\] = useState\(false\);/);
   assert.match(appShell, /const \[hubRunningTabId, setHubRunningTabId\] = useState<string \| null>\(null\);/);
   assert.match(canvasView, /pluginsHubOpen,[\s\S]*?onPluginsHubOpenChange,[\s\S]*?hubRunningTabId,[\s\S]*?onHubRunningTabIdChange,\s*\}: CanvasViewProps/);
-  // 浮条那颗不是简单 toggle：正在跑面板时先退回清单，只有已在清单才关屏
-  assert.match(
-    appShell,
-    /if \(os\.view !== "canvas" \|\| !pluginsHubOpen \|\| hubRunningTabId !== null\) \{\s*os\.setView\("canvas"\);\s*setHubRunningTabId\(null\);\s*setPluginsHubOpen\(true\);\s*setBrainDockOpen\(false\);\s*break;\s*\}/,
-  );
-  assert.doesNotMatch(appShell, /setPluginsHubOpen\(\(open\) => !open\);/);
-  assert.match(appShell, /case "brain-dock":[\s\S]*?setPluginsHubOpen\(false\);\s*setBrainDockOpen\(true\);/);
-  // 插件台不再借页签，高亮只看它自己开没开——而且只有画布那一屏才谈得上亮
-  assert.match(
-    floatBar,
-    /className=\{\s*"dock-plugins-float" \+\s*\(onCanvas && pluginsHubOpen \? " is-active" : ""\)/,
-  );
+  // 画布自己负责打开插件台，壳只持有状态
+  assert.match(canvasView, /onPluginsHubOpenChange\(true\)/);
+  assert.match(appShell, /onPluginsHubOpenChange=\{setPluginsHubOpen\}/);
+  assert.doesNotMatch(appShell, /<CanvasFloatBar/);
   // 导航条挂在 .app-shell 下而不是 .canvas-main-pane，整组只能从外壳用 :has() 判定
   assert.match(
     canvasView,
@@ -225,12 +279,42 @@ test("the plugins hub opens from the float bar and takes the screen from the doc
     styles,
     /\.app-shell:has\(\.canvas-main-pane\.is-plugins-hub-open\) \.canvas-toolbar,[\s\S]*?\.canvas-navigation-hint \{\s*display: none;/
   );
-  // 底部浮条要留着，不然插件台关不掉
-  assert.doesNotMatch(styles, /is-plugins-hub-open\) \.canvas-float-bar/);
   assert.doesNotMatch(dock, /onTabChange/);
   assert.doesNotMatch(canvasView, /reportDockTab|\bdockTab\b/);
-  // 浮钮沿用同一套外观
-  assert.match(styles, /\.canvas-float-bar > button \{/);
+});
+
+test("每个工作任务拥有独立的小逻对话与结果面板", async () => {
+  const [panel, dock, intent, canvas, shell] = await Promise.all([
+    source("app/components/xiaoluo-brain-panel.tsx"),
+    source("app/components/brain-result-dock.tsx"),
+    source("app/components/intent-console.tsx"),
+    source("app/components/canvas-view.tsx"),
+    source("app/components/app-shell.tsx"),
+  ]);
+  // 对话按任务会话 id 起，而不是按画布共用
+  assert.match(panel, /taskId\?: string/);
+  assert.match(panel, /useChatAgent\("brain-" \+ \(taskId \|\| canvasId\)/);
+  assert.match(intent, /taskId=\{conversationId \|\| activeConversationId\}/);
+  assert.match(intent, /key=\{\(conversationId \|\| activeConversationId \|\| canvasId\)\}/);
+  // 代码/预览快照按任务分别保存，切换任务不拿上一个任务的快照
+  assert.match(canvas, /Record<string, BrainResultSnapshot>/);
+  assert.match(canvas, /const brainResultKey = os\.conversationId \|\| os\.activeCanvasId/);
+  assert.match(canvas, /key=\{brainResultKey\}/);
+  assert.match(canvas, /scopeId=\{brainResultKey\}/);
+  // 右侧面板的分区与收起状态也按任务记忆
+  assert.match(dock, /scopeId\?: string/);
+  assert.match(dock, /RAIL_PANE_STORAGE_KEY \+ \(scopeId/);
+  assert.match(dock, /PANEL_PANE_STORAGE_KEY \+ \(scopeId/);
+  // 工作台/插件台的开合与视图也按任务对话记忆，不按项目共用
+  assert.match(shell, /function currentTaskUiKey\(\)/);
+  assert.match(shell, /return os\.conversationId \|\| os\.projectId/);
+  assert.match(shell, /\[key\]: currentTaskWorkspaceUi\(\)/);
+  assert.match(shell, /applyTaskWorkspaceUi\(task\.id, savedMap\)/);
+});
+
+test("满屏浏览器去掉圆角与边框，内容贴边铺满", async () => {
+  const frame = await source("app/xiaoluo-brain/components/chat/code-preview.tsx");
+  assert.match(frame, /maxWidth: "none",[\s\S]{0,80}?border: "none",[\s\S]{0,60}?borderRadius: 0/);
 });
 
 test("the bundled sample plugin is browser-ready and one click installable", async () => {

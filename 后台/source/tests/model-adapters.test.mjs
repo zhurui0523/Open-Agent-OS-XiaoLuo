@@ -6,6 +6,7 @@ import {
   fetchExternalEndpoint,
   modelAdapterProbeRequest,
   probeModelAdapter,
+  validateExternalEndpoint,
 } from "../app/lib/model-adapters.ts";
 import { resolveModelApiEndpoint } from "../app/lib/model-endpoints.ts";
 import {
@@ -465,4 +466,38 @@ test("runninghub-suno-v5 probe uses the RunningHub ai query endpoint", async () 
   assert.equal(request.url, "https://www.runninghub.ai/openapi/v2/query");
   assert.equal(request.method, "POST");
   assert.deepEqual(await request.json(), { taskId: "0" });
+});
+
+test("loopback HTTP model endpoints are allowed only with explicit local-first opt-in", () => {
+  const prevNodeEnv = process.env.NODE_ENV;
+  const prevAllow = process.env.ALLOW_INSECURE_LOCAL_REMOTE_API;
+  try {
+    process.env.NODE_ENV = "production";
+    delete process.env.ALLOW_INSECURE_LOCAL_REMOTE_API;
+    assert.throws(() => validateExternalEndpoint("http://127.0.0.1:18089/v1/chat/completions"));
+    assert.throws(() => validateExternalEndpoint("http://localhost:18089/v1/chat/completions"));
+
+    process.env.ALLOW_INSECURE_LOCAL_REMOTE_API = "true";
+    assert.equal(
+      validateExternalEndpoint("http://127.0.0.1:18089/v1/chat/completions").hostname,
+      "127.0.0.1",
+    );
+    assert.equal(
+      validateExternalEndpoint("http://localhost:18089/v1/chat/completions").hostname,
+      "localhost",
+    );
+    assert.throws(() => validateExternalEndpoint("http://192.168.1.10:18089/v1/chat/completions"));
+    assert.throws(() => validateExternalEndpoint("http://169.254.169.254/latest/meta-data"));
+    assert.throws(() => validateExternalEndpoint("https://localhost/v1/chat/completions"));
+    assert.throws(() => validateExternalEndpoint("http://user:pass@127.0.0.1:18089/v1/chat/completions"));
+    assert.equal(
+      validateExternalEndpoint("https://api.example.com/v1/chat/completions").hostname,
+      "api.example.com",
+    );
+  } finally {
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+    if (prevAllow === undefined) delete process.env.ALLOW_INSECURE_LOCAL_REMOTE_API;
+    else process.env.ALLOW_INSECURE_LOCAL_REMOTE_API = prevAllow;
+  }
 });

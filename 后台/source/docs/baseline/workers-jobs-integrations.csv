@@ -1,5 +1,7 @@
 name,kind,entrypoint,trigger
+app/api/v2/kernel/checkpoints/route.ts,scheduled-api,app/api/v2/kernel/checkpoints/route.ts,路由内触发调度
 app/api/v2/kernel/dispatch/route.ts,scheduled-api,app/api/v2/kernel/dispatch/route.ts,路由内触发调度
+app/api/v2/kernel/runs/latest/route.ts,scheduled-api,app/api/v2/kernel/runs/latest/route.ts,路由内触发调度
 app/api/v2/kernel/runs/route.ts,scheduled-api,app/api/v2/kernel/runs/route.ts,路由内触发调度
 app/api/v2/packages/import/github/route.ts,scheduled-api,app/api/v2/packages/import/github/route.ts,路由内触发调度
 app/api/v2/plugins/test/route.ts,scheduled-api,app/api/v2/plugins/test/route.ts,路由内触发调度

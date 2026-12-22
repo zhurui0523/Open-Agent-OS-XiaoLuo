@@ -14,7 +14,13 @@ interface CapabilityRow {
   granted: boolean;
 }
 
-export function PluginCapabilitiesPanel() {
+export function PluginCapabilitiesPanel({
+  frameless = false,
+  hideTitle = false,
+}: {
+  frameless?: boolean;
+  hideTitle?: boolean;
+}) {
   const [rows, setRows] = useState<CapabilityRow[]>([]);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
@@ -60,21 +66,23 @@ export function PluginCapabilitiesPanel() {
   if (!rows.length) return null;
 
   return (
-    <div style={{ marginTop: 14, borderTop: "1px solid #f3f4f6", paddingTop: 10 }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 6,
-          color: "#374151",
-          fontWeight: 600,
-          marginBottom: 4,
-        }}
-      >
-        <ShieldCheck size={13} style={{ color: "#4f46e5" }} />
-        插件能力授权
-      </div>
-      <div style={{ color: "#9ca3af", fontSize: 11, lineHeight: 1.6, marginBottom: 8 }}>
+    <div style={frameless ? undefined : { marginTop: 14, borderTop: "1px solid #f3f4f6", paddingTop: 10 }}>
+      {hideTitle ? null : (
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            color: "#374151",
+            fontWeight: 600,
+            marginBottom: 4,
+          }}
+        >
+          <ShieldCheck size={13} style={{ color: "#733ee4" }} />
+          插件能力授权
+        </div>
+      )}
+      <div style={{ color: "#a2a0ae", fontSize: 11, lineHeight: 1.6, marginBottom: 8 }}>
         默认全关。开启只表示这一类允许，具体每次调用仍受工作区围栏与网络白名单约束。
       </div>
       {rows.map((row) => (
@@ -91,8 +99,8 @@ export function PluginCapabilitiesPanel() {
               width: 34,
               height: 18,
               borderRadius: 999,
-              border: "1px solid " + (row.granted ? "#c7d2fe" : "#e5e7eb"),
-              background: row.granted ? "#4f46e5" : "#f3f4f6",
+              border: "1px solid " + (row.granted ? "#ded2fa" : "#e9e9f0"),
+              background: row.granted ? "#733ee4" : "#f3f4f6",
               cursor: busy === row.id ? "default" : "pointer",
               position: "relative",
             }}
@@ -113,13 +121,13 @@ export function PluginCapabilitiesPanel() {
           <span style={{ flex: 1, minWidth: 0 }}>
             <span style={{ display: "block", color: "#374151" }}>
               {row.label}
-              <span style={{ color: "#9ca3af", marginLeft: 6, fontSize: 11 }}>{row.id}</span>
+              <span style={{ color: "#a2a0ae", marginLeft: 6, fontSize: 11 }}>{row.id}</span>
             </span>
-            <span style={{ display: "block", color: "#9ca3af", fontSize: 11, lineHeight: 1.5 }}>{row.scope}</span>
+            <span style={{ display: "block", color: "#a2a0ae", fontSize: 11, lineHeight: 1.5 }}>{row.scope}</span>
           </span>
         </div>
       ))}
-      {notice ? <div style={{ color: "#4b5563", fontSize: 11, marginTop: 6 }}>{notice}</div> : null}
+      {notice ? <div style={{ color: "#565463", fontSize: 11, marginTop: 6 }}>{notice}</div> : null}
     </div>
   );
 }

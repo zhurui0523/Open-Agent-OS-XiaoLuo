@@ -1,4 +1,6 @@
 component,action,kind,evidence
+app/components/ability-collection-view.tsx,已安装能力统计,aria,aria-label
+app/components/ability-collection-view.tsx,能力,aria,aria-label
 app/components/account-center.tsx,使用情况,label,可见文案
 app/components/account-center.tsx,关闭,aria,aria-label
 app/components/account-center.tsx,发送邀请,label,可见文案
@@ -36,8 +38,12 @@ app/components/admin-operations.tsx,活动任务,label,可见文案
 app/components/admin-operations.tsx,用户,label,可见文案
 app/components/admin-operations.tsx,画布,label,可见文案
 app/components/admin-operations.tsx,资产,label,可见文案
+app/components/app-center-panel.tsx,关闭 App,aria,aria-label
+app/components/app-center-panel.tsx,内置应用,label,可见文案
+app/components/app-center-panel.tsx,插件台运行,label,可见文案
+app/components/app-center-panel.tsx,调整 App 窗口大小,aria,aria-label
 app/components/app-dialog.tsx,关闭提示,aria,aria-label
-app/components/app-shell.tsx,正在连接小逻Agent OS 云端内核,label,可见文案
+app/components/app-shell.tsx,正在连接open AI agent OS 云端内核,label,可见文案
 app/components/asset-content-preview.tsx,此格式已安全存储；当前浏览器不能直接预览时可下载查看。,label,可见文案
 app/components/asset-plugin-menu.tsx,插件,label,可见文案
 app/components/assets-view.tsx,AI 文件系统,aria,aria-label
@@ -57,8 +63,27 @@ app/components/auth-screen.tsx,显示名称,label,可见文案
 app/components/auth-screen.tsx,用户名,label,可见文案
 app/components/auth-screen.tsx,短信验证码,label,可见文案
 app/components/auth-screen.tsx,请使用新密码重新登录。,label,可见文案
-app/components/brain-result-dock.tsx,关闭小逻结果面板,aria,aria-label
-app/components/brain-result-dock.tsx,小逻结果面板,aria,aria-label
+app/components/brain-result-dock.tsx,停止服务,aria,aria-label
+app/components/brain-result-dock.tsx,关闭上下文详情,aria,aria-label
+app/components/brain-result-dock.tsx,刷新服务,aria,aria-label
+app/components/brain-result-dock.tsx,右侧区域切换,aria,aria-label
+app/components/brain-result-dock.tsx,小逻工作台,aria,aria-label
+app/components/brain-result-dock.tsx,执行、上下文与产物,aria,aria-label
+app/components/brain-result-dock.tsx,服务,label,可见文案
+app/components/brain-result-dock.tsx,面板：执行、上下文与产物,aria,aria-label
+app/components/brain-workspace-view.tsx,AI Brain 任务执行,aria,aria-label
+app/components/brain-workspace-view.tsx,AI Brain 视图,aria,aria-label
+app/components/brain-workspace-view.tsx,任务图,aria,aria-label
+app/components/brain-workspace-view.tsx,复杂任务,label,可见文案
+app/components/brain-workspace-view.tsx,展开对话器,aria,aria-label
+app/components/brain-workspace-view.tsx,当前任务,label,可见文案
+app/components/brain-workspace-view.tsx,我的能力库,label,可见文案
+app/components/brain-workspace-view.tsx,执行状态,label,可见文案
+app/components/brain-workspace-view.tsx,拖拽调整右侧区域宽度,aria,aria-label
+app/components/brain-workspace-view.tsx,收起对话器,aria,aria-label
+app/components/brain-workspace-view.tsx,数据来源,label,可见文案
+app/components/brain-workspace-view.tsx,能力库总量,label,可见文案
+app/components/brain-workspace-view.tsx,运行与日志 →,label,可见文案
 app/components/canvas-collaboration.tsx,关闭评论,aria,aria-label
 app/components/canvas-collaboration.tsx,在线协作者,aria,aria-label
 app/components/canvas-collaboration.tsx,画布协作评论,aria,aria-label
@@ -86,10 +111,10 @@ app/components/canvas-drawer.tsx,画布排序,aria,aria-label
 app/components/canvas-drawer.tsx,画布管理,aria,aria-label
 app/components/canvas-edge-layer.tsx,取消连接,aria,aria-label
 app/components/canvas-edge-layer.tsx,节点连线,aria,aria-label
-app/components/canvas-float-bar.tsx,小逻结果面板,aria,aria-label
+app/components/canvas-float-bar.tsx,Skill 中心,aria,aria-label
+app/components/canvas-float-bar.tsx,小逻工作台,aria,aria-label
 app/components/canvas-float-bar.tsx,插件台,aria,aria-label
 app/components/canvas-float-bar.tsx,画布,aria,aria-label
-app/components/canvas-float-bar.tsx,能力中心,aria,aria-label
 app/components/canvas-float-bar.tsx,设置,aria,aria-label
 app/components/canvas-float-bar.tsx,资产中心,aria,aria-label
 app/components/canvas-float-bar.tsx,运行详情,aria,aria-label
@@ -102,7 +127,6 @@ app/components/canvas-view.tsx,关闭提示,aria,aria-label
 app/components/canvas-view.tsx,分享画布,label,可见文案
 app/components/canvas-view.tsx,分类,label,可见文案
 app/components/canvas-view.tsx,删除,label,可见文案
-app/components/canvas-view.tsx,协作连接已经停止，请返回画布管理选择仍可访问的画布。,label,可见文案
 app/components/canvas-view.tsx,取消,label,可见文案
 app/components/canvas-view.tsx,取消选择,label,可见文案
 app/components/canvas-view.tsx,可见范围,label,可见文案
@@ -116,6 +140,7 @@ app/components/canvas-view.tsx,无限画布小地图，点击或拖动定位,ari
 app/components/canvas-view.tsx,标签（逗号分隔）,label,可见文案
 app/components/canvas-view.tsx,说明,label,可见文案
 app/components/canvas-view.tsx,调整 Intent 工作台宽度,aria,aria-label
+app/components/capabilities-view.tsx,Skill 配置分类,aria,aria-label
 app/components/capabilities-view.tsx,上传插件压缩包,label,可见文案
 app/components/capabilities-view.tsx,仅自己可见,label,可见文案
 app/components/capabilities-view.tsx,保存中,aria,aria-label
@@ -125,9 +150,14 @@ app/components/capabilities-view.tsx,关闭沙盒,aria,aria-label
 app/components/capabilities-view.tsx,分支、标签或 Commit（可选）,label,可见文案
 app/components/capabilities-view.tsx,删除画布,label,可见文案
 app/components/capabilities-view.tsx,取消,label,可见文案
-app/components/capabilities-view.tsx,可见范围,label,可见文案
+app/components/capabilities-view.tsx,基本信息,label,可见文案
+app/components/capabilities-view.tsx,存储,label,可见文案
 app/components/capabilities-view.tsx,安装来源,aria,aria-label
 app/components/capabilities-view.tsx,已安装 Package,label,可见文案
+app/components/capabilities-view.tsx,应用分类,aria,aria-label
+app/components/capabilities-view.tsx,执行规则,label,可见文案
+app/components/capabilities-view.tsx,执行规则 / Prompt,label,可见文案
+app/components/capabilities-view.tsx,技能来源,aria,aria-label
 app/components/capabilities-view.tsx,插件适用类型,aria,aria-label
 app/components/capabilities-view.tsx,摄像头 / 麦克风 / 定位：禁止,label,可见文案
 app/components/capabilities-view.tsx,无 allow-same-origin,label,可见文案
@@ -135,52 +165,123 @@ app/components/capabilities-view.tsx,本地已有,label,可见文案
 app/components/capabilities-view.tsx,本地文件,label,可见文案
 app/components/capabilities-view.tsx,注册表还是空的,label,可见文案
 app/components/capabilities-view.tsx,画布与对话 / 斜杠引用皆可用,label,可见文案
-app/components/capabilities-view.tsx,能力中心,aria,aria-label
-app/components/capabilities-view.tsx,能力来源,aria,aria-label
+app/components/capabilities-view.tsx,节点选项,label,可见文案
 app/components/capabilities-view.tsx,装进小逻工作区,label,可见文案
 app/components/capabilities-view.tsx,运行时边界,label,可见文案
 app/components/capabilities-view.tsx,还没有可用的 Workflow,label,可见文案
 app/components/capabilities-view.tsx,适用类型,aria,aria-label
 app/components/capabilities-view.tsx,选择适用类型,aria,aria-label
 app/components/capabilities-view.tsx,零权限,label,可见文案
+app/components/capability-discovery-panel.tsx,能力发现搜索,aria,aria-label
+app/components/capability-discovery-panel.tsx,能力发现搜索词,aria,aria-label
+app/components/capability-discovery-panel.tsx,能力类型筛选,aria,aria-label
+app/components/capability-hub-view.tsx,能力类型,aria,aria-label
+app/components/conversation-rail.tsx,收起右侧区域,aria,aria-label
+app/components/dce-gap-card.tsx,当前任务,label,可见文案
+app/components/dce-gap-card.tsx,能力缺口与自动补齐,label,可见文案
+app/components/dce-gap-card.tsx,能力缺口自动补齐流程,aria,aria-label
 app/components/duration-range-menu.tsx,视频生成时长,aria,aria-label
 app/components/duration-range-menu.tsx,选择视频生成时长,aria,aria-label
+app/components/ecosystem-view.tsx,两套 SDK,label,可见文案
+app/components/ecosystem-view.tsx,十类协议目录,label,可见文案
+app/components/ecosystem-view.tsx,可信发布者,label,可见文案
+app/components/ecosystem-view.tsx,名称,label,可见文案
+app/components/ecosystem-view.tsx,命令与模板,label,可见文案
+app/components/ecosystem-view.tsx,四步发布,label,可见文案
+app/components/ecosystem-view.tsx,开发者身份,label,可见文案
+app/components/ecosystem-view.tsx,打包 Manifest、README 与构建产物。,label,可见文案
+app/components/ecosystem-view.tsx,无依赖,label,可见文案
+app/components/ecosystem-view.tsx,本地优先队列,label,可见文案
+app/components/ecosystem-view.tsx,本地回退,label,可见文案
+app/components/ecosystem-view.tsx,本地契约 + 服务端协议与安全扫描。,label,可见文案
+app/components/ecosystem-view.tsx,添加远程端点,label,可见文案
+app/components/ecosystem-view.tsx,生态控制台,aria,aria-label
+app/components/ecosystem-view.tsx,生态能力,aria,aria-label
+app/components/ecosystem-view.tsx,生成合规 Manifest 与 README。,label,可见文案
+app/components/ecosystem-view.tsx,端点与调用,label,可见文案
+app/components/ecosystem-view.tsx,调用模式,label,可见文案
+app/components/ecosystem-view.tsx,调用端点,label,可见文案
+app/components/ecosystem-view.tsx,输入 JSON,label,可见文案
+app/components/ecosystem-view.tsx,迁移结果,label,可见文案
+app/components/ecosystem-view.tsx,进入 Registry 与 Marketplace，可回滚。,label,可见文案
+app/components/ecosystem-view.tsx,默认模式,label,可见文案
+app/components/factory-center-panel.tsx,创建工厂,label,可见文案
+app/components/factory-center-panel.tsx,工厂类型,aria,aria-label
+app/components/factory-center-panel.tsx,构建门禁,label,可见文案
+app/components/factory-center-panel.tsx,通过,label,可见文案
 app/components/intent-console.tsx,Intent Console,aria,aria-label
+app/components/intent-console.tsx,与上一版计划有冲突，怎么处理？,label,可见文案
+app/components/intent-console.tsx,交付物,label,可见文案
+app/components/intent-console.tsx,人工介入：可随时暂停 / 取消，或回滚到指定节点重跑,label,可见文案
 app/components/intent-console.tsx,停止,aria,aria-label
 app/components/intent-console.tsx,关闭最近对话,aria,aria-label
+app/components/intent-console.tsx,冲突处理,aria,aria-label
+app/components/intent-console.tsx,删除交付物,aria,aria-label
 app/components/intent-console.tsx,删除对话,aria,aria-label
+app/components/intent-console.tsx,删除约束,aria,aria-label
+app/components/intent-console.tsx,删除验收标准,aria,aria-label
+app/components/intent-console.tsx,历史偏好管理,aria,aria-label
+app/components/intent-console.tsx,参考历史经验,aria,aria-label
 app/components/intent-console.tsx,发送意图,aria,aria-label
 app/components/intent-console.tsx,取消引用,aria,aria-label
+app/components/intent-console.tsx,后续计划自动继承，可随时删除,label,可见文案
+app/components/intent-console.tsx,团队,aria,aria-label
+app/components/intent-console.tsx,处理中…,label,可见文案
 app/components/intent-console.tsx,复制,label,可见文案
+app/components/intent-console.tsx,完工标准,label,可见文案
 app/components/intent-console.tsx,定位到画布中的图片结果,aria,aria-label
 app/components/intent-console.tsx,定位到画布中的失败结果,aria,aria-label
 app/components/intent-console.tsx,定位到画布中的文本结果,aria,aria-label
 app/components/intent-console.tsx,定位到画布中的结果节点,aria,aria-label
 app/components/intent-console.tsx,定位到画布中的视频结果,aria,aria-label
 app/components/intent-console.tsx,对话名称,aria,aria-label
+app/components/intent-console.tsx,工作流,label,可见文案
 app/components/intent-console.tsx,已复制,label,可见文案
-app/components/intent-console.tsx,引导,aria,aria-label
+app/components/intent-console.tsx,待确认计划,aria,aria-label
 app/components/intent-console.tsx,快速问答生成中,aria,aria-label
+app/components/intent-console.tsx,愿望单,aria,aria-label
+app/components/intent-console.tsx,排队中的任务,aria,aria-label
+app/components/intent-console.tsx,推后一位,aria,aria-label
 app/components/intent-console.tsx,提交任务,aria,aria-label
+app/components/intent-console.tsx,提前一位,aria,aria-label
+app/components/intent-console.tsx,新增历史偏好,aria,aria-label
 app/components/intent-console.tsx,更多设置,label,可见文案
+app/components/intent-console.tsx,最新改口,aria,aria-label
+app/components/intent-console.tsx,最近 80 份计划,label,可见文案
 app/components/intent-console.tsx,最近对话,aria,aria-label
+app/components/intent-console.tsx,最近验收结果,aria,aria-label
+app/components/intent-console.tsx,本次修改,aria,aria-label
+app/components/intent-console.tsx,理解要点,label,可见文案
 app/components/intent-console.tsx,生成选项,aria,aria-label
+app/components/intent-console.tsx,目标合同统计,aria,aria-label
 app/components/intent-console.tsx,移除排队任务,aria,aria-label
+app/components/intent-console.tsx,立即插话,aria,aria-label
+app/components/intent-console.tsx,约束,label,可见文案
+app/components/intent-console.tsx,继承历史偏好,aria,aria-label
+app/components/intent-console.tsx,编辑排队任务,aria,aria-label
 app/components/intent-console.tsx,输入素材,aria,aria-label
+app/components/intent-console.tsx,运行控制,aria,aria-label
+app/components/intent-console.tsx,这段像接口文档，可以一键变成模型连接,label,可见文案
+app/components/intent-console.tsx,追问,label,可见文案
+app/components/intent-console.tsx,选择回滚节点,aria,aria-label
 app/components/intent-console.tsx,重命名对话,aria,aria-label
+app/components/intent-console.tsx,验收标准,label,可见文案
 app/components/local-ai-settings.tsx,刷新本地 AI 状态,aria,aria-label
-app/components/local-ai-settings.tsx,已有 GGUF 文件？可手动注册并启动，无需下载。,label,可见文案
+app/components/local-ai-settings.tsx,待处理,label,可见文案
 app/components/local-ai-settings.tsx,本地 AI,label,可见文案
-app/components/local-ai-settings.tsx,模型模态分组,aria,aria-label
-app/components/local-ai-settings.tsx,硬件不满足,label,可见文案
+app/components/local-ai-settings.tsx,本地文件不存在，请删除后重新添加,label,可见文案
 app/components/local-ai-settings.tsx,空闲自动停止：,label,可见文案
-app/components/local-ai-settings.tsx,自定义,label,可见文案
 app/components/local-ai-settings.tsx,运行中,label,可见文案
 app/components/local-ai-settings.tsx,需要桌面客户端,label,可见文案
 app/components/local-ai-settings.tsx,默认,label,可见文案
 app/components/media-viewer.tsx,关闭放大预览,aria,aria-label
+app/components/mindmap-node-inspector.tsx,节点设置,label,可见文案
+app/components/model-settings-panel.tsx,作用范围,aria,aria-label
+app/components/model-settings-panel.tsx,保存并应用,label,可见文案
+app/components/model-settings-panel.tsx,关闭模型配置,aria,aria-label
+app/components/model-settings-panel.tsx,取消,label,可见文案
+app/components/model-settings-panel.tsx,模型配置,aria,aria-label
 app/components/node-card.tsx,Skill 能力配置,aria,aria-label
-app/components/node-card.tsx,做同款,label,可见文案
 app/components/node-card.tsx,关闭内容编辑器,aria,aria-label
 app/components/node-card.tsx,取消,label,可见文案
 app/components/node-card.tsx,失败策略,label,可见文案
@@ -205,6 +306,21 @@ app/components/node-card.tsx,调整节点大小,aria,aria-label
 app/components/node-card.tsx,输入素材,aria,aria-label
 app/components/node-card.tsx,运行策略,aria,aria-label
 app/components/node-card.tsx,音频功能导航,aria,aria-label
+app/components/os-search-box.tsx,不可执行,label,可见文案
+app/components/os-search-box.tsx,可执行,label,可见文案
+app/components/os-search-box.tsx,搜索能力,aria,aria-label
+app/components/os-search-box.tsx,能力发现搜索,aria,aria-label
+app/components/os-search-box.tsx,能力发现搜索词,aria,aria-label
+app/components/os-search-box.tsx,能力类型筛选,aria,aria-label
+app/components/os-section-view.tsx,对外接入,label,可见文案
+app/components/os-section-view.tsx,测试与发布,label,可见文案
+app/components/os-section-view.tsx,统一能力描述,label,可见文案
+app/components/os-sidebar.tsx,open AI agent OS 主导航,aria,aria-label
+app/components/os-sidebar.tsx,对话名称,aria,aria-label
+app/components/os-sidebar.tsx,新建工作任务,aria,aria-label
+app/components/os-sidebar.tsx,最近,label,可见文案
+app/components/os-sidebar.tsx,最近对话,aria,aria-label
+app/components/os-topbar.tsx,工作区功能导航,aria,aria-label
 app/components/personal-settings.tsx,修改密码,label,可见文案
 app/components/personal-settings.tsx,发送验证码,label,可见文案
 app/components/personal-settings.tsx,存储使用率,aria,aria-label
@@ -216,9 +332,57 @@ app/components/personal-settings.tsx,编辑资料,label,可见文案
 app/components/personal-settings.tsx,退出其他设备,label,可见文案
 app/components/plugin-runtime-dialog.tsx,插件窗口控制,aria,aria-label
 app/components/plugin-runtime-dialog.tsx,画布,label,可见文案
-app/components/plugins-hub-panel.tsx,关闭插件台,aria,aria-label
-app/components/plugins-hub-panel.tsx,已固定插件页签,aria,aria-label
+app/components/plugins-hub-panel.tsx,插件,label,可见文案
+app/components/plugins-hub-panel.tsx,插件列表,aria,aria-label
 app/components/plugins-hub-panel.tsx,插件台,aria,aria-label
+app/components/plugins-hub-panel.tsx,插件运行区,aria,aria-label
+app/components/plugins-hub-panel.tsx,调整插件列表宽度,aria,aria-label
+app/components/plugins-hub-panel.tsx,运行中,label,可见文案
+app/components/point-edit/point-edit-editor.tsx,放大,aria,aria-label
+app/components/point-edit/point-edit-editor.tsx,标注画布缩放,aria,aria-label
+app/components/point-edit/point-edit-editor.tsx,缩小,aria,aria-label
+app/components/point-edit/point-edit-editor.tsx,重置缩放,aria,aria-label
+app/components/point-edit/point-edit-toolbar.tsx,保存标注,aria,aria-label
+app/components/point-edit/point-edit-toolbar.tsx,取消标注,aria,aria-label
+app/components/point-edit/point-edit-toolbar.tsx,图片标注工具,aria,aria-label
+app/components/point-edit/point-edit-toolbar.tsx,撤销,aria,aria-label
+app/components/point-edit/point-edit-toolbar.tsx,标注工具,aria,aria-label
+app/components/point-edit/point-edit-toolbar.tsx,标注样式,aria,aria-label
+app/components/point-edit/point-edit-toolbar.tsx,标注颜色,label,可见文案
+app/components/point-edit/point-edit-toolbar.tsx,标注颜色与线宽,aria,aria-label
+app/components/point-edit/point-edit-toolbar.tsx,线宽,aria,aria-label
+app/components/point-edit/point-edit-toolbar.tsx,重做,aria,aria-label
+app/components/prototype-studio.tsx,从左侧拖一个组件到这里,label,可见文案
+app/components/prototype-studio.tsx,位置与尺寸,label,可见文案
+app/components/prototype-studio.tsx,画布缩放,aria,aria-label
+app/components/prototype-studio.tsx,选择原型项目,aria,aria-label
+app/components/prototype-studio.tsx,页面名称,label,可见文案
+app/components/prototype-studio.tsx,页面尺寸,label,可见文案
+app/components/prototype-studio.tsx,页面背景,label,可见文案
+app/components/prototype/editor.tsx,全部页,label,可见文案
+app/components/prototype/editor.tsx,删除当前页,label,可见文案
+app/components/prototype/editor.tsx,包一层（组合）,label,可见文案
+app/components/prototype/editor.tsx,存为母版,label,可见文案
+app/components/prototype/editor.tsx,存档,label,可见文案
+app/components/prototype/editor.tsx,撤销,label,可见文案
+app/components/prototype/editor.tsx,新建,label,可见文案
+app/components/prototype/editor.tsx,清除,label,可见文案
+app/components/prototype/editor.tsx,解除母版（变可编辑）,label,可见文案
+app/components/prototype/editor.tsx,重做,label,可见文案
+app/components/prototype/editor.tsx,重置,label,可见文案
+app/components/prototype/proto-editor.tsx,全部页,label,可见文案
+app/components/prototype/proto-editor.tsx,删除当前页,label,可见文案
+app/components/prototype/proto-editor.tsx,包一层（组合）,label,可见文案
+app/components/prototype/proto-editor.tsx,存为母版,label,可见文案
+app/components/prototype/proto-editor.tsx,存档,label,可见文案
+app/components/prototype/proto-editor.tsx,撤销,label,可见文案
+app/components/prototype/proto-editor.tsx,新建,label,可见文案
+app/components/prototype/proto-editor.tsx,清除,label,可见文案
+app/components/prototype/proto-editor.tsx,解除母版（变可编辑）,label,可见文案
+app/components/prototype/proto-editor.tsx,重做,label,可见文案
+app/components/prototype/proto-editor.tsx,重置,label,可见文案
+app/components/prototype/registry.tsx,优惠券,label,可见文案
+app/components/prototype/registry.tsx,立即开通,label,可见文案
 app/components/runtime-mode-settings.tsx,当前连接,label,可见文案
 app/components/runtime-mode-settings.tsx,整桌控制,label,可见文案
 app/components/runtime-mode-settings.tsx,运行模式,label,可见文案
@@ -228,40 +392,54 @@ app/components/schema-option-builder.tsx,参数名称,aria,aria-label
 app/components/schema-option-builder.tsx,默认值,aria,aria-label
 app/components/schema-output.tsx,暂无结果,label,可见文案
 app/components/settings-center.tsx,个人中心,label,可见文案
-app/components/settings-center.tsx,凭据,label,可见文案
+app/components/settings-center.tsx,从接口文档导入,label,可见文案
 app/components/settings-center.tsx,同时校验素材总数与各类型上限；填写 0 表示不支持该类型。,label,可见文案
 app/components/settings-center.tsx,后台管理,label,可见文案
 app/components/settings-center.tsx,启用,label,可见文案
+app/components/settings-center.tsx,填入连接，去保存 API Key,label,可见文案
 app/components/settings-center.tsx,密钥由服务端加密保存，浏览器不会读取或回显已保存的明文。,label,可见文案
+app/components/settings-center.tsx,已识别,label,可见文案
+app/components/settings-center.tsx,开发者中心,label,可见文案
 app/components/settings-center.tsx,当前手势映射,label,可见文案
 app/components/settings-center.tsx,快捷键,label,可见文案
-app/components/settings-center.tsx,手势,label,可见文案
+app/components/settings-center.tsx,手势与快捷键,label,可见文案
+app/components/settings-center.tsx,接口文档,label,可见文案
 app/components/settings-center.tsx,本地 AI,label,可见文案
 app/components/settings-center.tsx,模型 API,label,可见文案
 app/components/settings-center.tsx,模型类型,label,可见文案
+app/components/settings-center.tsx,模型能力,label,可见文案
 app/components/settings-center.tsx,添加模型服务后，节点即可选择并调用它。,label,可见文案
 app/components/settings-center.tsx,画布手势,label,可见文案
 app/components/settings-center.tsx,设置,label,可见文案
 app/components/settings-center.tsx,设置分类,aria,aria-label
 app/components/settings-center.tsx,账号与企业,label,可见文案
+app/components/settings-center.tsx,运行与日志,label,可见文案
 app/components/settings-center.tsx,运行模式,label,可见文案
+app/components/settings-center.tsx,连接名称,label,可见文案
 app/components/settings-center.tsx,退出登录,label,可见文案
 app/components/settings-center.tsx,选项由当前模型类型与服务商提供，仅可选择默认值。,label,可见文案
 app/components/style-tags-field.tsx,风格分类,aria,aria-label
 app/components/task-center.tsx,事件与错误链,label,可见文案
-app/components/task-center.tsx,任务中心,aria,aria-label
-app/components/task-center.tsx,关闭任务中心,aria,aria-label
+app/components/task-center.tsx,关闭运行与日志,aria,aria-label
 app/components/task-center.tsx,执行中,label,可见文案
 app/components/task-center.tsx,排队中,label,可见文案
 app/components/task-center.tsx,暂无任务,label,可见文案
 app/components/task-center.tsx,独立运行详情,aria,aria-label
+app/components/task-center.tsx,第③站风格选择,aria,aria-label
+app/components/task-center.tsx,第④站规格确认,aria,aria-label
+app/components/task-center.tsx,运行与日志,aria,aria-label
 app/components/task-center.tsx,需要处理,label,可见文案
+app/components/trash-view.tsx,回收站,aria,aria-label
+app/components/trash-view.tsx,回收站筛选,aria,aria-label
+app/components/trash-view.tsx,工作任务,label,可见文案
+app/components/trash-view.tsx,程序库,label,可见文案
 app/components/video-player.tsx,倍速,aria,aria-label
 app/components/video-player.tsx,倍速选择,aria,aria-label
 app/components/video-player.tsx,播放,aria,aria-label
 app/components/video-player.tsx,音量,aria,aria-label
 app/components/xiaoluo-brain-panel.tsx,复制,label,可见文案
+app/components/xiaoluo-brain-panel.tsx,对话定位,aria,aria-label
 app/components/xiaoluo-brain-panel.tsx,已复制,label,可见文案
-app/components/xiaoluo-brain-panel.tsx,已完成,label,可见文案
+app/components/xiaoluo-brain-panel.tsx,追问,label,可见文案
 app/components/xiaoluo-brain-panel.tsx,预览,label,可见文案
 app/components/zoom-controls.tsx,无限画布缩放控制,aria,aria-label

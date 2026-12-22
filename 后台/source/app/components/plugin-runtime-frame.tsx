@@ -135,10 +135,28 @@ export function PluginRuntimeFrame({
     notifyPluginHost(frameRef.current);
   }, [assetContexts, notifyPluginHost, textContexts]);
 
+  const frameOrigin = (() => {
+    if (!runtimeUrl || typeof window === "undefined") return null;
+    try {
+      const parsed = new URL(runtimeUrl, window.location.origin);
+      return parsed.origin === "null" ? "*" : parsed.origin;
+    } catch {
+      return "*";
+    }
+  })();
+
   useEffect(() => {
     function handleMessage(event: MessageEvent) {
       const frame = frameRef.current;
       if (!frame || event.source !== frame.contentWindow) return;
+      // 只接受来自当前插件 iframe 预期的源，避免跨源消息混入能力桥
+      if (
+        frameOrigin &&
+        frameOrigin !== "*" &&
+        event.origin !== frameOrigin
+      ) {
+        return;
+      }
       if (!event.data || typeof event.data !== "object") return;
 
       if (event.data.type === "xiaoluo:runtime-grant-expired") {
@@ -178,7 +196,7 @@ export function PluginRuntimeFrame({
                 ...(ok ? { result: payload } : { error: payload?.error ?? "能力调用失败" }),
                 ...(payload?.hint ? { hint: payload.hint } : {}),
               },
-              "*",
+              frameOrigin ?? "*",
             );
           } catch (error) {
             frame.contentWindow?.postMessage(
@@ -188,7 +206,7 @@ export function PluginRuntimeFrame({
                 ok: false,
                 error: error instanceof Error ? error.message : String(error),
               },
-              "*",
+              frameOrigin ?? "*",
             );
           }
         })();
@@ -197,7 +215,7 @@ export function PluginRuntimeFrame({
 
     window.addEventListener("message", handleMessage);
     return () => window.removeEventListener("message", handleMessage);
-  }, []);
+  }, [frameOrigin]);
 
   const frameActive = Boolean(runtimeUrl) && !frameFailed;
 
@@ -209,7 +227,7 @@ export function PluginRuntimeFrame({
           ref={frameRef}
           src={runtimeUrl ?? undefined}
           title={`${title} 插件界面`}
-          sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-pointer-lock"
           referrerPolicy="no-referrer"
           allow="camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'"
           onLoad={() => {

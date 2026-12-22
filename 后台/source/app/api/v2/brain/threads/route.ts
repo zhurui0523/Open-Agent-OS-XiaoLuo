@@ -7,6 +7,7 @@
 import { jsonError, requireUser } from "../../../../lib/auth";
 import { enforceRateLimit } from "../../../../lib/rate-limit";
 import { compactThreadEvents, listThreads, searchThreads } from "../../../../xiaoluo-brain/lib/brain/thread-store";
+import { repairThreadEvents } from "../../../../xiaoluo-brain/lib/brain/event-log";
 
 function safeUser(id: string): string {
   return String(id ?? "").replace(/[^A-Za-z0-9._-]/g, "_");
@@ -38,9 +39,14 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const user = await requireUser(request);
-    const payload = (await request.json()) as { conversationId?: unknown; keepLast?: unknown };
+    const payload = (await request.json()) as { action?: unknown; conversationId?: unknown; keepLast?: unknown };
     const conversationId = String(payload.conversationId ?? "").trim();
     if (!conversationId) return Response.json({ error: "conversationId 必填" }, { status: 400 });
+    if (payload.action === "repair") {
+      await enforceRateLimit({ subject: user.id, route: "brain:threads-repair", max: 20, windowMs: 60_000 });
+      const repaired = await repairThreadEvents(user.id, conversationId);
+      return Response.json({ ok: true, repaired });
+    }
     const keepLast = Number(payload.keepLast ?? 200);
     if (!Number.isInteger(keepLast) || keepLast < 20 || keepLast > 5000) {
       return Response.json({ error: "keepLast 必须是 20–5000 的整数" }, { status: 400 });

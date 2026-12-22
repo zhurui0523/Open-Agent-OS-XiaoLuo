@@ -1,6 +1,7 @@
 import type { RowDataPacket } from "mysql2/promise";
 import { mysqlExecute, mysqlRows } from "./mysql";
 import { ensureUserHome } from "./workspace-store";
+import { assertPlatformAction } from "./access-policy";
 
 const ACCESS_COOKIE = "xiaoluo_access";
 const REFRESH_COOKIE = "xiaoluo_refresh";
@@ -357,6 +358,15 @@ function validRefreshDays(value: number | undefined) {
     : DEFAULT_REFRESH_DAYS;
 }
 
+/** 旧 refresh token 的宽限秒数，默认 180 秒，可被 AUTH_REFRESH_GRACE_SECONDS 覆盖（上限 1 小时） */
+function refreshTokenGraceSeconds() {
+  const raw = Number(
+    typeof process === "undefined" ? NaN : process.env.AUTH_REFRESH_GRACE_SECONDS,
+  );
+  if (!Number.isFinite(raw) || raw < 0) return 180;
+  return Math.min(Math.floor(raw), 3600);
+}
+
 async function securitySettings(userId: string) {
   const [security] = await mysqlRows<SecuritySettingsRow>(
     `SELECT
@@ -497,7 +507,14 @@ export async function refreshAuthSession(
   const refreshToken = cookieValue(request, REFRESH_COOKIE);
   if (!refreshToken) return null;
   const refreshHash = await sha256(refreshToken);
-  const [row] = await mysqlRows<SessionUserRow>(
+  // 轮换时旧 refresh token 保留一段宽限期：Set-Cookie 没落地（进程被杀 / 多标签并发）
+  // 时还能用它换回来，不至于直接掉登录（2026-12-06）
+  const [row] = await mysqlRows<
+    SessionUserRow & {
+      matchedPrevious: number;
+      previousGraceExpiresAt: string | Date | null;
+    }
+  >(
     `SELECT
        u.id,
        u.email,
@@ -506,35 +523,60 @@ export async function refreshAuthSession(
        u.phone_last4 AS phoneLast4,
        u.platform_role AS platformRole,
        s.id AS sessionId,
-       s.refresh_expires_at AS refreshExpiresAt
+       s.refresh_expires_at AS refreshExpiresAt,
+       s.prev_refresh_grace_expires_at AS previousGraceExpiresAt,
+       CASE WHEN s.refresh_token_hash = ? THEN 0 ELSE 1 END AS matchedPrevious
      FROM xiaoluo_v2_auth_sessions s
      INNER JOIN xiaoluo_v2_users u ON u.id = s.user_id
-     WHERE s.refresh_token_hash = ?
+     WHERE (
+         s.refresh_token_hash = ?
+         OR (
+           s.prev_refresh_token_hash = ?
+           AND s.prev_refresh_grace_expires_at > CURRENT_TIMESTAMP(3)
+         )
+       )
        AND s.refresh_expires_at > CURRENT_TIMESTAMP(3)
        AND u.status = 'active'
      LIMIT 1`,
-    [refreshHash],
+    [refreshHash, refreshHash, refreshHash],
   );
   if (!row) return null;
   const refreshExpiresAt =
     refreshExpiresAtOverride ?? new Date(row.refreshExpiresAt);
   const pair = await makeTokenPair(row.id, row.sessionId, refreshExpiresAt);
   const nextHash = await sha256(pair.refreshToken);
+  // 命中旧 token 的宽限重放时不延长宽限，避免旧凭证被无限续命
+  const graceExpiresAt =
+    Number(row.matchedPrevious) === 1 && row.previousGraceExpiresAt
+      ? new Date(row.previousGraceExpiresAt)
+      : new Date(Date.now() + refreshTokenGraceSeconds() * 1000);
   const result = await mysqlExecute(
     `UPDATE xiaoluo_v2_auth_sessions
      SET token_hash = ?,
          expires_at = ?,
          refresh_token_hash = ?,
+         prev_refresh_token_hash = ?,
+         prev_refresh_grace_expires_at = ?,
          refresh_expires_at = ?,
          refresh_rotated_at = CURRENT_TIMESTAMP(3),
          last_seen_at = CURRENT_TIMESTAMP(3)
-     WHERE id = ? AND refresh_token_hash = ?`,
+     WHERE id = ?
+       AND (
+         refresh_token_hash = ?
+         OR (
+           prev_refresh_token_hash = ?
+           AND prev_refresh_grace_expires_at > CURRENT_TIMESTAMP(3)
+         )
+       )`,
     [
       nextHash,
       refreshExpiresAt,
       nextHash,
+      refreshHash,
+      graceExpiresAt,
       refreshExpiresAt,
       row.sessionId,
+      refreshHash,
       refreshHash,
     ],
   );
@@ -622,12 +664,7 @@ export async function requireUser(request: Request) {
 
 export async function requireSystemAdmin(request: Request) {
   const user = await requireUser(request);
-  if (user.platformRole !== "system_admin") {
-    throw new Response(JSON.stringify({ error: "仅系统管理员可以执行此操作" }), {
-      status: 403,
-      headers: { "content-type": "application/json; charset=utf-8" },
-    });
-  }
+  assertPlatformAction(user, "system.admin");
   return user;
 }
 

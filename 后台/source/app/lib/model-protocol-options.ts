@@ -120,6 +120,11 @@ export const modelProtocolOptions: ModelProtocolOption[] = [
     label: "视频生成服务",
     modelTypes: [],
   },
+  {
+    value: "doc-rest",
+    label: "接口文档导入（通用）",
+    modelTypes: ["text", "image", "video", "audio"],
+  },
 ];
 
 export function modelProtocolOptionsForType(modelType: NodeKind) {
@@ -444,6 +449,8 @@ export function builtInModelParameterSchema(
   protocol: ModelProtocol,
   modelType: NodeKind,
 ) {
+  // 文档导入的连接，参数表来自用户粘贴的接口文档，不能再用内置模板覆盖
+  if (protocol === "doc-rest") return parameterSchema({});
   if (modelType === "video") {
     if (protocol === "runninghub-sparkvideo-mini-multimodal") {
       return runningHubMultimodalVideoParameterSchema([

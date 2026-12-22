@@ -29,6 +29,7 @@ import {
 import { sharedModelWorkspaceIds } from "../../../lib/organization-workspaces";
 import { packageAvailableToUser } from "../../../lib/package-availability";
 import { scheduleCapabilityMirrorExport } from "../../../lib/capability-mirror";
+import { isOfficialModelUiJson } from "../../../lib/official-models";
 
 function routeError(error: unknown) {
   const message = error instanceof Error ? error.message : "Registry unavailable";
@@ -215,12 +216,14 @@ export async function GET(request: Request) {
           : [];
       }),
       models: visibleModelRows.map((row) =>
-        serializeModel(
-          row,
-          row.workspaceId === workspaceId
-            ? ownershipContext
-            : { ...ownershipContext, canManage: false },
-        ),
+        row.workspaceId === workspaceId
+          ? serializeModel(row, ownershipContext)
+          : isOfficialModelUiJson(row.uiSchemaJson)
+            ? serializeModel(row, {
+                ...ownershipContext,
+                canManage: user.platformRole === "system_admin",
+              })
+            : serializeModel(row, { ...ownershipContext, canManage: false }),
       ),
       modelProviders: modelProviderTemplates(visiblePackageRows),
       events: eventRows.map(serializeEvent),

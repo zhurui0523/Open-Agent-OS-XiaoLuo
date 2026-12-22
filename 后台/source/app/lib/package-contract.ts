@@ -46,6 +46,95 @@ export interface ModelProviderContribution {
   capabilityTags?: string[];
 }
 
+/** Agent Package 的运行时配置。Manifest v0.1 先收敛最小字段，后续按版本扩展。 */
+export interface AgentRuntimeConfig {
+  instructions?: string;
+  modelId?: string;
+  skillCapabilityId?: string;
+  memoryScope?: "none" | "project" | "agent";
+  maxSteps?: number;
+  temperature?: number;
+  evaluator?: {
+    mode?: "text" | "schema";
+    criteria?: string;
+  };
+}
+
+export interface XiaoLuoPackageDependency {
+  id: string;
+  version: string;
+  optional?: boolean;
+}
+
+/**
+ * P1-9 Skill / Hook 标准化：Manifest 可声明的钩子边界（session/tool/approval 等）。
+ * 旧 Manifest 不写 hooks 时默认空数组，行为完全不变；执行仍走现有命令闸门与四档审批。
+ */
+export type PackageHookEvent =
+  | "pre"
+  | "post"
+  | "session_start"
+  | "session_end"
+  | "user_prompt_submit"
+  | "permission_request"
+  | "model_request"
+  | "compact"
+  | "interrupt"
+  | "stop";
+
+export interface XiaoLuoPackageHook {
+  /** 事件点（也接受 when 别名由归一化处理，落库统一为 event） */
+  event: PackageHookEvent;
+  tool?: string;
+  match?: string;
+  command: string;
+  message?: string;
+}
+
+const PACKAGE_HOOK_EVENT_ALIASES: Record<string, PackageHookEvent> = {
+  pre: "pre",
+  pretooluse: "pre",
+  pre_tool_use: "pre",
+  post: "post",
+  posttooluse: "post",
+  post_tool_use: "post",
+  session_start: "session_start",
+  sessionstart: "session_start",
+  session_end: "session_end",
+  sessionend: "session_end",
+  user_prompt_submit: "user_prompt_submit",
+  userpromptsubmit: "user_prompt_submit",
+  permission_request: "permission_request",
+  permissionrequest: "permission_request",
+  model_request: "model_request",
+  modelrequest: "model_request",
+  compact: "compact",
+  compaction: "compact",
+  auto_compact: "compact",
+  interrupt: "interrupt",
+  interrupted: "interrupt",
+  abort: "interrupt",
+  stop: "stop",
+  stopped: "stop",
+};
+
+function normalizePackageHookEvent(value: unknown): PackageHookEvent | null {
+  const key = String(value ?? "").trim().toLowerCase().replace(/-/g, "_");
+  return PACKAGE_HOOK_EVENT_ALIASES[key] ?? null;
+}
+
+/** 插件源码位置：source.path 是真实源码目录，bundlePath 是 OS 数据根里对它的引用 */
+export interface XiaoLuoPackageSource {
+  kind: "local-dir" | "archive";
+  /** 真实源码绝对路径（local-dir 时必填） */
+  path?: string;
+  /** 相对 OS 数据根的路径，例如 plugins/<pluginId>/source */
+  bundlePath?: string;
+  /** 源码归档摘要（archive 时用于校验） */
+  sha256?: string;
+  updatedAt?: string;
+}
+
 export interface XiaoLuoPackageManifest {
   schemaVersion: "2.0";
   id: string;
@@ -53,10 +142,21 @@ export interface XiaoLuoPackageManifest {
   version: string;
   description?: string;
   type: PackageType;
+  protocolVersion?: string;
   assetTypes?: MediaPluginType[];
   access?: {
     scope: "personal" | "workspace" | "marketplace";
   };
+  dependencies?: {
+    packages?: XiaoLuoPackageDependency[];
+    capabilities?: string[];
+  };
+  /**
+   * 插件源码位置（可调试）。
+   * kind=local-dir 表示源码在本机某个目录；bundlePath 是 OS 数据根里的那份副本/链接。
+   * 只有插件会带这个字段，技能与纯声明式包不需要。
+   */
+  source?: XiaoLuoPackageSource;
   runtime: {
     type: PluginRuntimeType;
     entry?: string;
@@ -64,7 +164,15 @@ export interface XiaoLuoPackageManifest {
     healthPath?: string;
     invokePath?: string;
   };
+  agent?: AgentRuntimeConfig;
+  /**
+   * P5 App Runtime 协议段。
+   * 具体结构由 app-runtime-contract 归一化与校验，Package 层只负责透传。
+   */
+  app?: Record<string, unknown>;
   permissions?: string[];
+  /** P1-9：Skill / Hook 标准化声明；缺省视为无 hooks，兼容旧 Manifest */
+  hooks?: XiaoLuoPackageHook[];
   contributes?: {
     skills?: CapabilityContribution[];
     agents?: CapabilityContribution[];
@@ -157,7 +265,8 @@ function validRemoteUrl(value: string) {
     const url = new URL(value);
     if (url.protocol === "https:") return true;
     return (
-      process.env.NODE_ENV !== "production" &&
+      (process.env.NODE_ENV !== "production" ||
+        process.env.ALLOW_INSECURE_LOCAL_REMOTE_API === "true") &&
       url.protocol === "http:" &&
       ["localhost", "127.0.0.1"].includes(url.hostname)
     );
@@ -329,6 +438,90 @@ export function parsePackagePayload(payload: unknown): XiaoLuoPackageManifest {
     | "node"
     | "python"
     | "cli";
+  // 源码位置：只做字段收敛，不做路径校验（本机绝对路径，仅用于展示与打开目录）
+  const sourceRaw = isRecord(maybeEnvelope.source) ? maybeEnvelope.source : {};
+  const sourceKind = safeString(sourceRaw.kind);
+  const sourcePath = safeString(sourceRaw.path).slice(0, 512);
+  const sourceBundlePath = safeString(sourceRaw.bundlePath).slice(0, 512);
+  const sourceSha = safeString(sourceRaw.sha256).slice(0, 128);
+  const packageSource: XiaoLuoPackageSource | undefined =
+    sourceKind === "local-dir" && sourcePath
+      ? {
+          kind: "local-dir",
+          path: sourcePath,
+          ...(sourceBundlePath ? { bundlePath: sourceBundlePath } : {}),
+          ...(safeString(sourceRaw.updatedAt)
+            ? { updatedAt: safeString(sourceRaw.updatedAt) }
+            : {}),
+        }
+      : sourceKind === "archive" && sourceSha
+        ? {
+            kind: "archive",
+            sha256: sourceSha,
+            ...(sourceBundlePath ? { bundlePath: sourceBundlePath } : {}),
+            ...(safeString(sourceRaw.updatedAt)
+              ? { updatedAt: safeString(sourceRaw.updatedAt) }
+              : {}),
+          }
+        : undefined;
+  const agentConfigRaw = isRecord(maybeEnvelope.agent)
+    ? maybeEnvelope.agent
+    : null;
+  const appConfigRaw = isRecord(maybeEnvelope.app) ? maybeEnvelope.app : null;
+  const agentConfig: AgentRuntimeConfig | undefined = agentConfigRaw
+    ? {
+        ...(safeString(agentConfigRaw.instructions)
+          ? { instructions: safeString(agentConfigRaw.instructions) }
+          : {}),
+        ...(safeString(agentConfigRaw.modelId)
+          ? { modelId: safeString(agentConfigRaw.modelId) }
+          : {}),
+        ...(safeString(agentConfigRaw.skillCapabilityId)
+          ? { skillCapabilityId: safeString(agentConfigRaw.skillCapabilityId) }
+          : {}),
+        ...(["none", "project", "agent"].includes(
+          safeString(agentConfigRaw.memoryScope),
+        )
+          ? {
+              memoryScope: safeString(agentConfigRaw.memoryScope) as
+                | "none"
+                | "project"
+                | "agent",
+            }
+          : {}),
+        ...(Number.isFinite(Number(agentConfigRaw.maxSteps))
+          ? { maxSteps: Math.min(100, Math.max(1, Number(agentConfigRaw.maxSteps))) }
+          : {}),
+        ...(Number.isFinite(Number(agentConfigRaw.temperature))
+          ? {
+              temperature: Math.min(
+                2,
+                Math.max(0, Number(agentConfigRaw.temperature)),
+              ),
+            }
+          : {}),
+        ...(isRecord(agentConfigRaw.evaluator)
+          ? {
+              evaluator: {
+                ...(["text", "schema"].includes(
+                  safeString(agentConfigRaw.evaluator.mode),
+                )
+                  ? {
+                      mode: safeString(agentConfigRaw.evaluator.mode) as
+                        | "text"
+                        | "schema",
+                    }
+                  : {}),
+                ...(safeString(agentConfigRaw.evaluator.criteria)
+                  ? {
+                      criteria: safeString(agentConfigRaw.evaluator.criteria),
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+      }
+    : undefined;
   const contributes = isRecord(maybeEnvelope.contributes)
     ? maybeEnvelope.contributes
     : {};
@@ -359,6 +552,12 @@ export function parsePackagePayload(payload: unknown): XiaoLuoPackageManifest {
   }
   if (!["personal", "workspace", "marketplace"].includes(accessScope)) {
     issues.push("access.scope 只支持 personal、workspace 或 marketplace");
+  }
+  if (agentConfig && type !== "agent") {
+    issues.push("agent 运行时配置仅适用于 Agent Package");
+  }
+  if (appConfigRaw && type !== "plugin") {
+    issues.push("app 运行时配置目前仅适用于 App/Plugin Package");
   }
   if (
     ![
@@ -410,11 +609,86 @@ export function parsePackagePayload(payload: unknown): XiaoLuoPackageManifest {
   permissions.forEach((permission) => {
     if (
       !exactPermissions.has(permission) &&
-      !(permission.startsWith("network:https://") && validRemoteUrl(permission.slice(8)))
+      !(permission.startsWith("network:https://") &&
+        validRemoteUrl(permission.slice(8))) &&
+      !(permission.startsWith("network:http://") &&
+        validRemoteUrl(permission.slice(8)))
     ) {
       issues.push(`不支持的权限：${permission}`);
     }
   });
+
+  // P1-9：hooks 声明校验（最多 20 条；事件必须命中已知边界；命令必填且只走既有审批闸门）
+  const manifestHooks: XiaoLuoPackageHook[] = [];
+  if (maybeEnvelope.hooks !== undefined) {
+    if (!Array.isArray(maybeEnvelope.hooks)) {
+      issues.push("hooks 必须是数组");
+    } else {
+      if (maybeEnvelope.hooks.length > 20) issues.push("hooks 最多声明 20 条");
+      maybeEnvelope.hooks.slice(0, 20).forEach((rawHook, index) => {
+        if (!isRecord(rawHook)) {
+          issues.push(`hooks[${index}] 必须是对象`);
+          return;
+        }
+        const event = normalizePackageHookEvent(rawHook.event ?? rawHook.when);
+        if (!event) {
+          issues.push(`hooks[${index}].event 不是受支持的事件点`);
+          return;
+        }
+        const command = safeString(rawHook.command).slice(0, 500);
+        if (!command) {
+          issues.push(`hooks[${index}].command 不能为空`);
+          return;
+        }
+        const tool = safeString(rawHook.tool).slice(0, 80) || undefined;
+        const match = safeString(rawHook.match).slice(0, 200) || undefined;
+        const message = safeString(rawHook.message).slice(0, 300) || undefined;
+        manifestHooks.push({
+          event,
+          command,
+          ...(tool ? { tool } : {}),
+          ...(match ? { match } : {}),
+          ...(message ? { message } : {}),
+        });
+      });
+    }
+  }
+
+  const dependenciesRaw = isRecord(maybeEnvelope.dependencies)
+    ? maybeEnvelope.dependencies
+    : {};
+  const packageDependencies = Array.isArray(dependenciesRaw.packages)
+    ? dependenciesRaw.packages.map((dependency, index) => {
+        if (!isRecord(dependency)) {
+          issues.push(`dependencies.packages[${index}] 必须是对象`);
+          return null;
+        }
+        const dependencyId = safeString(dependency.id);
+        const dependencyVersion = safeString(dependency.version);
+        if (!packageIdPattern.test(dependencyId)) {
+          issues.push(`dependencies.packages[${index}].id 格式无效`);
+        }
+        if (dependencyId === id) {
+          issues.push(`dependencies.packages[${index}] 不能依赖自身`);
+        }
+        if (!semverPattern.test(dependencyVersion)) {
+          issues.push(
+            `dependencies.packages[${index}].version 必须是 SemVer`,
+          );
+        }
+        return {
+          id: dependencyId,
+          version: dependencyVersion,
+          ...(dependency.optional === true ? { optional: true } : {}),
+        };
+      })
+    : [];
+  const validDependencies = packageDependencies.filter(
+    (dependency): dependency is XiaoLuoPackageDependency => Boolean(dependency),
+  );
+  const capabilityDependencies = Array.isArray(dependenciesRaw.capabilities)
+    ? dependenciesRaw.capabilities.map(safeString).filter(Boolean)
+    : [];
   if (runtimeType === "remote-api") {
     const origin =
       runtimeEntry && validRemoteUrl(runtimeEntry)
@@ -576,6 +850,7 @@ export function parsePackagePayload(payload: unknown): XiaoLuoPackageManifest {
     version,
     description: safeString(maybeEnvelope.description),
     type,
+    protocolVersion: safeString(maybeEnvelope.protocolVersion) || "1.0.0",
     ...(type === "plugin"
       ? {
           assetTypes: [
@@ -586,6 +861,7 @@ export function parsePackagePayload(payload: unknown): XiaoLuoPackageManifest {
     access: {
       scope: accessScope as "personal" | "workspace" | "marketplace",
     },
+    ...(packageSource ? { source: packageSource } : {}),
     runtime: {
       type: runtimeType,
       ...(runtimeEntry ? { entry: runtimeEntry } : {}),
@@ -597,7 +873,22 @@ export function parsePackagePayload(payload: unknown): XiaoLuoPackageManifest {
         ? { invokePath: safeString(runtime.invokePath) }
         : {}),
     },
+    ...(agentConfig ? { agent: agentConfig } : {}),
+    ...(appConfigRaw ? { app: appConfigRaw } : {}),
     permissions: [...new Set(permissions)],
+    ...(manifestHooks.length ? { hooks: manifestHooks } : {}),
+    ...(validDependencies.length || capabilityDependencies.length
+      ? {
+          dependencies: {
+            ...(validDependencies.length
+              ? { packages: validDependencies }
+              : {}),
+            ...(capabilityDependencies.length
+              ? { capabilities: capabilityDependencies }
+              : {}),
+          },
+        }
+      : {}),
     contributes: {
       skills: skills as CapabilityContribution[],
       agents: agents as CapabilityContribution[],

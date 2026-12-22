@@ -25,6 +25,142 @@ export interface PreviewDocument {
 /** 沙箱属性：允许脚本（交互效果），禁止同源/弹窗/跳转/表单 */
 export const PREVIEW_SANDBOX = "allow-scripts";
 
+/**
+ * 沙箱存储垫片：无同源 iframe 里访问 localStorage/sessionStorage 会直接抛 SecurityError，
+ * 生成出来的页面（记账、待办、番茄钟…）一落盘就整页报错。这里在页面脚本之前注入一层实现：
+ *  - 原生可用（本机浏览器）→ 原样放行，不改变行为；
+ *  - 原生被禁（沙箱预览）→ 用 Storage 顶上：有父页面 scope 时启动同步灌入种子快照，
+ *    写入经 postMessage 回传父页面落主应用 localStorage，重新运行/刷新后仍保留；
+ *    没有 scope 时退化为纯内存（刷新即丢，交互正常）。
+ */
+const PREVIEW_STORAGE_SHIM_TAG = '<script data-xiaoluo-preview="storage-shim">';
+const PREVIEW_STORAGE_CONFIG_TAG = '<script data-xiaoluo-preview="storage-config">';
+
+const PREVIEW_STORAGE_SHIM = `${PREVIEW_STORAGE_SHIM_TAG}
+(function () {
+  var w = window;
+  var nativeOk = false;
+  try {
+    var probe = w.localStorage;
+    probe.setItem("__xiaoluo_probe__", "1");
+    var echo = probe.getItem("__xiaoluo_probe__");
+    probe.removeItem("__xiaoluo_probe__");
+    nativeOk = echo === "1";
+  } catch (error) {
+    nativeOk = false;
+  }
+  w.__xiaoluoPreviewSandbox = true;
+  if (nativeOk) return;
+  var cfg = w.__xiaoluoPreviewStorageConfig;
+  var scope = cfg && typeof cfg.scope === "string" ? cfg.scope : "";
+  var seed = cfg && cfg.seed && typeof cfg.seed === "object" ? cfg.seed : null;
+  function notify(payload) {
+    if (!scope) return;
+    try {
+      var msg = { type: "xiaoluo-preview-storage", scope: scope, op: payload.op };
+      if (payload.key !== undefined) msg.key = payload.key;
+      if (payload.value !== undefined) msg.value = payload.value;
+      if (w.parent && w.parent !== w && typeof w.parent.postMessage === "function") {
+        w.parent.postMessage(msg, "*");
+      }
+    } catch (error) {}
+  }
+  function makeStorage(kind) {
+    var data = Object.create(null);
+    if (kind === "local" && seed) {
+      for (var k in seed) {
+        if (Object.prototype.hasOwnProperty.call(seed, k)) data[String(k)] = String(seed[k]);
+      }
+    }
+    return {
+      get length() { return Object.keys(data).length; },
+      key: function (index) { var keys = Object.keys(data); return index >= 0 && index < keys.length ? keys[index] : null; },
+      getItem: function (key) { var k = String(key); return Object.prototype.hasOwnProperty.call(data, k) ? data[k] : null; },
+      setItem: function (key, value) {
+        var k = String(key);
+        var v = String(value);
+        data[k] = v;
+        if (kind === "local") notify({ op: "set", key: k, value: v });
+      },
+      removeItem: function (key) {
+        var k = String(key);
+        if (Object.prototype.hasOwnProperty.call(data, k)) {
+          delete data[k];
+          if (kind === "local") notify({ op: "remove", key: k });
+        }
+      },
+      clear: function () {
+        data = Object.create(null);
+        if (kind === "local") notify({ op: "clear" });
+      }
+    };
+  }
+  var memoryLocal = makeStorage("local");
+  var memorySession = makeStorage("session");
+  try {
+    Object.defineProperty(w, "localStorage", { configurable: true, get: function () { return memoryLocal; } });
+    Object.defineProperty(w, "sessionStorage", { configurable: true, get: function () { return memorySession; } });
+  } catch (error) {
+    try { w.localStorage = memoryLocal; } catch (ignored) {}
+  }
+})();
+</script>`;
+
+/** 预览沙箱存储桥：scope 标识「任务 + 入口文件」，seed 是父页面从主应用 localStorage 取出的快照 */
+export interface PreviewStorageOptions {
+  scope?: string;
+  seed?: Record<string, string>;
+}
+
+function previewStorageConfig(storage?: PreviewStorageOptions): string {
+  const scope = String(storage?.scope ?? "").trim();
+  const seed: Record<string, string> = {};
+  if (storage?.seed && typeof storage.seed === "object") {
+    for (const [key, value] of Object.entries(storage.seed)) {
+      if (value === null || value === undefined) continue;
+      if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+        seed[String(key)] = String(value);
+      }
+    }
+  }
+  if (!scope && Object.keys(seed).length === 0) return "";
+  const payload = JSON.stringify({ scope, seed })
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+  return `${PREVIEW_STORAGE_CONFIG_TAG}window.__xiaoluoPreviewStorageConfig=${payload};</script>`;
+}
+
+/** 把存储垫片（及其配置）放到页面脚本之前（优先 <head> 开头，其次 <html> 开头，兜底最前） */
+function injectStorageShim(html: string, storage?: PreviewStorageOptions): string {
+  const config = previewStorageConfig(storage);
+  const block = (config ? config + "\n" : "") + PREVIEW_STORAGE_SHIM;
+  const head = /<head\b[^>]*>/i.exec(html);
+  const htmlTag = /<html\b[^>]*>/i.exec(html);
+  const anchor = head ?? htmlTag;
+  if (!anchor || anchor.index === undefined) return block + "\n" + html;
+  const at = anchor.index + anchor[0].length;
+  return html.slice(0, at) + "\n" + block + html.slice(at);
+}
+
+/**
+ * 客户端侧给预览文档挂存储桥：BrowserFrame 渲染前把父页面快照塞进 srcDoc（幂等）。
+ * 不改 sandbox 属性，只新增一段配置脚本 + postMessage 数据通道。
+ */
+export function attachPreviewStorageBridge(srcDoc: string, storage?: PreviewStorageOptions): string {
+  const config = previewStorageConfig(storage);
+  if (!config) return srcDoc;
+  const cleaned = srcDoc.replace(
+    new RegExp(`${PREVIEW_STORAGE_CONFIG_TAG}[\\s\\S]*?<\\/script>\\n?`, "g"),
+    "",
+  );
+  const at = cleaned.indexOf(PREVIEW_STORAGE_SHIM_TAG);
+  if (at < 0) return cleaned;
+  return cleaned.slice(0, at) + config + "\n" + cleaned.slice(at);
+}
+
 // ---------- 可预览性判定 ----------
 
 /** 可直接渲染的语言（入口或任一文件命中即可预览） */
@@ -43,12 +179,16 @@ export function isPreviewable(artifact: CodeArtifact): boolean {
  *    剩余未引用的 css/js 追加到 head/tail）
  *  - 没有 HTML 骨架（纯 css/js）→ 自动生成最小骨架承载它们
  */
-export function buildPreviewDocument(artifact: CodeArtifact, targetPath?: string): PreviewDocument {
+export function buildPreviewDocument(
+  artifact: CodeArtifact,
+  targetPath?: string,
+  storage?: PreviewStorageOptions,
+): PreviewDocument {
   const htmlFile = pickHtmlFile(artifact, targetPath);
   const cssFiles = artifact.files.filter((f) => f.language.toLowerCase() === "css");
   const jsFiles = artifact.files.filter((f) => isJsLike(f.language));
 
-  let html = htmlFile?.content ?? minimalHtmlShell();
+  let html = injectStorageShim(htmlFile?.content ?? minimalHtmlShell(), storage);
   const title = htmlFile?.path ?? "preview.html";
 
   // 替换显式引用：<link href="style.css"> / <script src="app.js">；记录已内联的文件

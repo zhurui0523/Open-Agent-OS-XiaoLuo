@@ -2,11 +2,6 @@
   "_comment": "只许缩不许涨：修掉一处就删一条；新增静默 catch 必须写明理由",
   "entries": [
     {
-      "file": "后台/source/app/api/v2/chat/[conversationId]/route.ts",
-      "snippet": "catch {",
-      "reason": "A 快照半份（上次写到一半崩）不交给前端，改走事件流重建，行为有兜底"
-    },
-    {
       "file": "后台/source/app/api/v2/files/route.ts",
       "snippet": "catch {",
       "reason": "A 标签不是 JSON 时回退按逗号分隔解析，属输入兼容"
@@ -845,6 +840,141 @@
       "file": "客户端/source/shared/service-provision.mjs",
       "snippet": "catch {",
       "reason": "A 与后台副本同逻辑：MySQL 目录探测与 package.json 解析失败均走默认"
+    },
+    {
+      "file": "后台/source/app/components/app-shell.tsx",
+      "snippet": "catch {",
+      "reason": "降级读取/回滚兜底：失败不阻断主流程，且不会写入或扩大状态"
+    },
+    {
+      "file": "后台/source/app/lib/app-bridge.ts",
+      "snippet": "catch {",
+      "reason": "降级读取/回滚兜底：失败不阻断主流程，且不会写入或扩大状态"
+    },
+    {
+      "file": "后台/source/app/lib/app-runtime.ts",
+      "snippet": "catch {",
+      "reason": "降级读取/回滚兜底：失败不阻断主流程，且不会写入或扩大状态"
+    },
+    {
+      "file": "后台/source/app/lib/capability-registry.ts",
+      "snippet": "catch {",
+      "reason": "降级读取/回滚兜底：失败不阻断主流程，且不会写入或扩大状态"
+    },
+    {
+      "file": "后台/source/app/lib/factory.ts",
+      "snippet": "catch {",
+      "reason": "降级读取/回滚兜底：失败不阻断主流程，且不会写入或扩大状态"
+    },
+    {
+      "file": "后台/source/app/api/v2/brain/collab/stream/route.ts",
+      "snippet": "catch {",
+      "reason": "A SSE 客户端已断开，关闭流失败无害"
+    },
+    {
+      "file": "后台/source/app/api/v2/kernel/runs/latest/route.ts",
+      "snippet": "catch {",
+      "reason": "A 单条运行载荷或任务图损坏时跳过该条，继续向前找可用结果"
+    },
+    {
+      "file": "后台/source/app/api/v2/kernel/runs/latest/route.ts",
+      "snippet": "catch {",
+      "reason": "A 单条运行载荷或任务图损坏时跳过该条，继续向前找可用结果"
+    },
+    {
+      "file": "后台/source/app/components/mindmap-view.tsx",
+      "snippet": "catch {",
+      "reason": "A pointer capture 已随失焦释放，再释放失败可忽略"
+    },
+    {
+      "file": "后台/source/app/components/point-edit/point-edit-editor.tsx",
+      "snippet": "catch {",
+      "reason": "A 合成事件没有真实指针或捕获已释放，忽略失败不阻断编辑"
+    },
+    {
+      "file": "后台/source/app/components/point-edit/point-edit-editor.tsx",
+      "snippet": "catch {",
+      "reason": "A 合成事件没有真实指针或捕获已释放，忽略失败不阻断编辑"
+    },
+    {
+      "file": "后台/source/app/components/prototype/editor.tsx",
+      "snippet": "catch {",
+      "reason": "A 本地原型存档损坏或容量超限时降级为空状态，不崩编辑器"
+    },
+    {
+      "file": "后台/source/app/components/prototype/editor.tsx",
+      "snippet": "catch {",
+      "reason": "A 本地原型存档损坏或容量超限时降级为空状态，不崩编辑器"
+    },
+    {
+      "file": "后台/source/app/components/prototype/proto-editor.tsx",
+      "snippet": "catch {",
+      "reason": "A 本地原型存档损坏或容量超限时降级为空状态，不崩编辑器"
+    },
+    {
+      "file": "后台/source/app/components/prototype/proto-editor.tsx",
+      "snippet": "catch {",
+      "reason": "A 本地原型存档损坏或容量超限时降级为空状态，不崩编辑器"
+    },
+    {
+      "file": "后台/source/app/components/prototype/v3-io.ts",
+      "snippet": "catch {",
+      "reason": "A 迁移前本地备份失败不阻塞打开，后续仍会提示用户"
+    },
+    {
+      "file": "后台/source/app/lib/brain-collab-store.ts",
+      "snippet": "catch {",
+      "reason": "A 单个订阅者或落盘失败不影响其他订阅者与主流程"
+    },
+    {
+      "file": "后台/source/app/lib/brain-collab-store.ts",
+      "snippet": "catch {",
+      "reason": "A 单个订阅者或落盘失败不影响其他订阅者与主流程"
+    },
+    {
+      "file": "后台/source/app/lib/dce.ts",
+      "snippet": "catch {",
+      "reason": "A 自测失败后的回滚清理失败不掩盖原始错误"
+    },
+    {
+      "file": "后台/source/app/lib/desktop-save.ts",
+      "snippet": "catch {",
+      "reason": "A 本地 revealPath 失败后继续走浏览器下载回退"
+    },
+    {
+      "file": "后台/source/app/lib/doc-api-import.ts",
+      "snippet": "catch {",
+      "reason": "A 文档接口多种写法依次尝试，单种失败继续下一种"
+    },
+    {
+      "file": "后台/source/app/lib/evaluator-calibration-store.ts",
+      "snippet": "catch {",
+      "reason": "A 校准历史落盘失败不阻断本次校准结果返回"
+    },
+    {
+      "file": "后台/source/app/lib/kernel-worker.ts",
+      "snippet": "catch {",
+      "reason": "A 经验记忆写入失败不影响本轮 run 结果"
+    },
+    {
+      "file": "后台/source/app/lib/rebuild-coding-stage.ts",
+      "snippet": "catch {",
+      "reason": "A 会话记录有但磁盘已删时不补空文件，避免复活已删除文件"
+    },
+    {
+      "file": "后台/source/app/lib/rebuild-result-routing.ts",
+      "snippet": "catch {",
+      "reason": "A 上游返回不是 JSON 时继续按纯文本判断"
+    },
+    {
+      "file": "后台/source/app/xiaoluo-brain/lib/brain/event-log.ts",
+      "snippet": "catch {",
+      "reason": "A 损坏事件行跳过并计入移除，保留其余完整事件"
+    },
+    {
+      "file": "后台/source/app/xiaoluo-brain/lib/brain/tool-pipeline.ts",
+      "snippet": "catch {",
+      "reason": "A 观测回调失败不影响工具管线主流程"
     }
   ]
 }

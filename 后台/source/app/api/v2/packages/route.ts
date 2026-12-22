@@ -244,39 +244,82 @@ export async function installPackage(
       },
     });
     const publisherKeyId = payload.publisherKeyId?.trim() || null;
-    const [publisherIdentity] = publisherKeyId
-      ? await db
-          .select({
-            keyId: publisherKeys.id,
-            keyStatus: publisherKeys.status,
-            publicKeyPem: publisherKeys.publicKeyPem,
-            expiresAt: publisherKeys.expiresAt,
-            publisherId: trustedPublishers.id,
-            publisherStatus: trustedPublishers.status,
-          })
-          .from(publisherKeys)
-          .innerJoin(
-            trustedPublishers,
-            eq(trustedPublishers.id, publisherKeys.publisherId),
-          )
-          .where(eq(publisherKeys.id, publisherKeyId))
-          .limit(1)
-      : [];
-    const keyExpired =
+    let publisherIdentity = publisherKeyId
+      ? (
+          await db
+            .select({
+              keyId: publisherKeys.id,
+              keyStatus: publisherKeys.status,
+              publicKeyPem: publisherKeys.publicKeyPem,
+              expiresAt: publisherKeys.expiresAt,
+              publisherId: trustedPublishers.id,
+              publisherStatus: trustedPublishers.status,
+            })
+            .from(publisherKeys)
+            .innerJoin(
+              trustedPublishers,
+              eq(trustedPublishers.id, publisherKeys.publisherId),
+            )
+            .where(eq(publisherKeys.id, publisherKeyId))
+            .limit(1)
+        )[0]
+      : undefined;
+    let keyExpired =
       Boolean(publisherIdentity?.expiresAt) &&
       new Date(publisherIdentity!.expiresAt!).getTime() <= Date.now();
-    const signatureVerified = Boolean(
-      signature &&
-        publisherIdentity &&
-        publisherIdentity.keyStatus === "active" &&
-        publisherIdentity.publisherStatus === "approved" &&
-        !keyExpired &&
-        verifyPackageSignature({
-          manifestJson,
-          signature,
-          publicKeyPem: publisherIdentity.publicKeyPem,
-        }),
-    );
+    let signatureVerified =
+      Boolean(
+        signature &&
+          publisherIdentity &&
+          publisherIdentity.keyStatus === "active" &&
+          publisherIdentity.publisherStatus === "approved" &&
+          !keyExpired &&
+          verifyPackageSignature({
+            manifestJson,
+            signature,
+            publicKeyPem: publisherIdentity.publicKeyPem,
+          }),
+      );
+    if (signature && !publisherKeyId && !signatureVerified) {
+      const candidates = await db
+        .select({
+          keyId: publisherKeys.id,
+          keyStatus: publisherKeys.status,
+          publicKeyPem: publisherKeys.publicKeyPem,
+          expiresAt: publisherKeys.expiresAt,
+          publisherId: trustedPublishers.id,
+          publisherStatus: trustedPublishers.status,
+        })
+        .from(publisherKeys)
+        .innerJoin(
+          trustedPublishers,
+          eq(trustedPublishers.id, publisherKeys.publisherId),
+        )
+        .where(
+          and(
+            eq(publisherKeys.status, "active"),
+            eq(trustedPublishers.status, "approved"),
+          ),
+        );
+      for (const candidate of candidates) {
+        const expired =
+          Boolean(candidate.expiresAt) &&
+          new Date(candidate.expiresAt!).getTime() <= Date.now();
+        if (expired) continue;
+        if (
+          verifyPackageSignature({
+            manifestJson,
+            signature,
+            publicKeyPem: candidate.publicKeyPem,
+          })
+        ) {
+          publisherIdentity = candidate;
+          keyExpired = false;
+          signatureVerified = true;
+          break;
+        }
+      }
+    }
     const workspaceDeclarativeSkill =
       manifest.type === "skill" &&
       manifest.runtime.type === "declarative" &&

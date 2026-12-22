@@ -39,6 +39,40 @@ test("协作板：派任务/回结果/视图有界，节点状态可查", () => 
   assert.ok(board.view(8).split("\n").length <= 8);
 });
 
+test("8.5 图/身份：根身份 + 委派边，restore 后身份与续号都对", () => {
+  const board = new O.AgentBoard();
+  const a = board.assign("researcher", "查资料");
+  const b = board.assign("coder", "改实现");
+  const graph = board.snapshot();
+  assert.equal(graph.root.id, "root");
+  assert.equal(graph.root.role, "coordinator");
+  assert.deepEqual(graph.identities.map((i) => [i.id, i.role, i.parentId]), [[a, "researcher", "root"], [b, "coder", "root"]]);
+  assert.deepEqual(graph.edges.map((e) => [e.from, e.to]), [["root", a], ["root", b]]);
+
+  const restored = new O.AgentBoard();
+  restored.restore(graph);
+  const c = restored.assign("reviewer", "复核");
+  assert.ok(![a, b].includes(c), "续号不能和恢复回来的 id 撞车");
+  assert.equal(restored.snapshot().identities.length, 3);
+  assert.ok(restored.snapshot().edges.some((e) => e.to === c));
+});
+
+test("8.5 存档：ChatAgent serialize/resume 带得回图与消息板", () => {
+  const agent = createChatAgent({ ports: { postUI: () => {} }, model: "stub", conversationId: "graph" });
+  const node = agent.orgBoard.assign("reviewer", "查风险");
+  agent.orgBoard.complete(node, "发现一处遗漏");
+  const saved = agent.serialize().agentGraph;
+  assert.equal(saved.nodes.length, 1);
+  assert.equal(saved.messages.length, 2);
+
+  const resumed = createChatAgent({ ports: { postUI: () => {} }, model: "stub", conversationId: "graph" });
+  resumed.resumeFrom({ agentGraph: saved });
+  const graph = resumed.getAgentGraph();
+  assert.deepEqual(graph.nodes, saved.nodes);
+  assert.deepEqual(graph.messages, saved.messages);
+  assert.equal(resumed.getAgentMessages(1).length, 1);
+});
+
 test("真跑：dispatch_subagent 带角色 → 子 Agent 用角色提示词，协作板留下分工", async () => {
   let parentCalls = 0;
   let sawResearcherPrompt = false;

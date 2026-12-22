@@ -137,6 +137,45 @@ test("能力说明段与注册同源：说有的就是注册的", async () => {
   assert.equal(caps.fsEnabled, false);
 });
 
+/**
+ * 能力段是「这一轮」的面孔，不是对话出生那天的快照。
+ * 闸门开关、换宿主、MCP 清单、模型视觉都会换面孔；注册面每轮跟着 ports 重建，
+ * 说明段若留在历史里不刷新，小逻就照着旧清单点菜：该用的只读口不敢用，不该承诺的整桌口还在承诺。
+ */
+test("能力说明段每轮重注：换面孔后历史里那份旧清单不许再骗小逻", async () => {
+  const { ports, requests } = harness([reply("好")]);
+  const desktopPort = { capture: async () => ({ dataUrl: "x", width: 1, height: 1 }), operate: async () => "ok" };
+  const uiaPort = { inspect: async () => "[]" };
+  const agent = agentFor(ports, { desktop: desktopPort, uia: uiaPort });
+  await agent.reply("第一轮");
+  const first = agent
+    .serialize()
+    .messages.find((m) => m.role === "system" && m.content.startsWith("[运行时能力]"));
+  assert.match(first.content, /\[可用\][\s\S]*desktop_screenshot/);
+  assert.match(first.content, /\[可用\][\s\S]*desktop_inspect/);
+
+  // 闸门关了：整桌口从端口面下来，只读控件口留着（与 host-bridge 的 GATED_HOST_PORTS 同一口径）
+  const { desktop: _gone, ...withoutDesktop } = ports;
+  const beforeSecond = requests.length;
+  agent.usePorts({ ...withoutDesktop, uia: uiaPort });
+  await agent.reply("第二轮");
+
+  const faces = agent
+    .serialize()
+    .messages.filter((m) => m.role === "system" && m.content.startsWith("[运行时能力]"));
+  assert.equal(faces.length, 1, "旧能力段要被替换，不能叠第二条");
+  const face = faces[0].content;
+  const yes = face.slice(face.indexOf("[可用]"), face.indexOf("[不可用]"));
+  const no = face.slice(face.indexOf("[不可用]"));
+  assert.ok(!yes.includes("desktop_screenshot"), "关闸后整桌截屏不该再留在可用侧");
+  assert.ok(no.includes("desktop_screenshot"), "关闸后整桌截屏要落到不可用侧并说明开关");
+  assert.ok(yes.includes("desktop_inspect"), "只读控件枚举不受闸门管，换面后仍要在可用侧");
+
+  const names = (requests[beforeSecond]?.tools ?? []).map((t) => t?.function?.name);
+  assert.ok(!names.includes("desktop_screenshot"), "注册面与说明段必须同轮同源");
+  assert.ok(names.includes("desktop_inspect"));
+});
+
 test("输出被长度上限掐断时真续跑，且换的是拆分策略不是原样重试", async () => {
   const { ports, requests, events } = harness([
     reply("前半段写完了，后半段还没写", { finishReason: "length" }),

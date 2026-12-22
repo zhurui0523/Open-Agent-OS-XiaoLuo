@@ -702,6 +702,8 @@ export function assetKindFromMime(mimeType: string): AssetKind {
   if (mime.startsWith("image/")) return "image";
   if (mime.startsWith("video/")) return "video";
   if (mime.startsWith("audio/")) return "audio";
+  // 小逻工程文件（电影工作台 .xlproj 等）单独归一类，别混进文本或"其他"
+  if (mime.includes("xiaoluo-project") || mime.includes("xlproj")) return "project";
   if (mime.startsWith("text/") || mime.includes("json")) return "text";
   if (
     mime.includes("pdf") ||

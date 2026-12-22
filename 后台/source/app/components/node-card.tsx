@@ -4,9 +4,6 @@ import {
   AlertCircle,
   AudioLines,
   Check,
-  ChevronDown,
-  ChevronUp,
-  Clock3,
   Copy,
   Cpu,
   Download,
@@ -96,9 +93,10 @@ const statusMeta: Record<
   { label: string; icon: typeof Check }
 > = {
   draft: { label: "草稿", icon: FileText },
-  waiting: { label: "待确认", icon: AlertCircle },
-  queued: { label: "排队中", icon: Clock3 },
-  running: { label: "执行中", icon: Play },
+  // 排队/等待/执行对用户都是同一件事：还在生成。不要出现“排队中”“执行中”等其它说法（2026-12-06 用户裁决）
+  waiting: { label: "生成中", icon: LoaderCircle },
+  queued: { label: "生成中", icon: LoaderCircle },
+  running: { label: "生成中", icon: LoaderCircle },
   paused: { label: "已暂停", icon: Pause },
   succeeded: { label: "已完成", icon: Check },
   failed: { label: "失败", icon: AlertCircle },
@@ -204,6 +202,8 @@ interface NodeCardProps {
   onDelete: () => void;
   onOpenPlugin: (mode?: PluginRuntimeMode) => void;
   onOpenMediaPlugin: (plugin: InstalledPackage) => void;
+  /** 放大预览里标注完的图片：落成工作区素材并摆到画布上 */
+  onSaveAnnotatedImage?: (file: File) => Promise<void> | void;
 }
 
 const inputAssetMeta: Record<
@@ -1278,6 +1278,7 @@ export function NodeCard({
   onDelete,
   onOpenPlugin,
   onOpenMediaPlugin,
+  onSaveAnnotatedImage,
 }: NodeCardProps) {
   const cardRef = useRef<HTMLElement>(null);
   const pluginPreviewFrameRef = useRef<HTMLIFrameElement>(null);
@@ -2253,7 +2254,7 @@ export function NodeCard({
         ref={cardRef}
         data-node-id={node.id}
         className={`canvas-node material-direct-node material-kind-${node.kind} ${isUserSized ? "is-user-sized" : ""} ${selected ? "is-selected" : ""} ${multiSelected ? "is-multi-selected" : ""}`}
-        style={{ left: node.x, top: node.y, zIndex: node.layer ?? 0, ...nodeSizeStyle }}
+        style={{ left: node.x, top: node.y, zIndex: 5 + (node.layer ?? 0), ...nodeSizeStyle }}
         title={assetFileName}
         aria-label={`${kindMeta[node.kind].label}素材：${assetFileName}`}
       >
@@ -2304,18 +2305,7 @@ export function NodeCard({
             aria-label={node.kind === "video" ? "视频功能导航" : node.kind === "audio" ? "音频功能导航" : "图片功能导航"}
             onPointerDown={(event) => event.stopPropagation()}
           >
-            <button
-              type="button"
-              className="result-text-action"
-              title="素材与提示词同步到对话器做同款"
-              onClick={(event) => {
-                event.stopPropagation();
-                onRemake();
-              }}
-            >
-              <Sparkles size={14} />
-              <span>做同款</span>
-            </button>
+
             <AssetPluginMenu
               plugins={mediaPlugins}
               mediaKind={node.kind as MediaPluginType}
@@ -2396,6 +2386,7 @@ export function NodeCard({
           kind={node.kind === "video" ? "video" : "image"}
           title={`${node.title} 放大预览`}
           onClose={() => setViewerOpen(false)}
+          onSaveAnnotated={onSaveAnnotatedImage}
         />
       ) : null}
 
@@ -2474,7 +2465,7 @@ export function NodeCard({
         ref={cardRef}
         data-node-id={node.id}
         className={`canvas-node plugin-launcher-node ${isUserSized ? "is-user-sized" : ""} ${selected ? "is-selected" : ""} ${multiSelected ? "is-multi-selected" : ""}`}
-        style={{ left: node.x, top: node.y, zIndex: node.layer ?? 0, ...nodeSizeStyle }}
+        style={{ left: node.x, top: node.y, zIndex: 5 + (node.layer ?? 0), ...nodeSizeStyle }}
         aria-label={`插件 ${pluginName}`}
       >
         <div
@@ -2631,7 +2622,8 @@ export function NodeCard({
       style={{
         left: node.x,
         top: node.y,
-        zIndex: node.layer ?? 0,
+        // 节点一律压在连线之上（连线层 z-index 2）：图片被绿线盖住看不清（2026-12-06 用户要求）
+        zIndex: 5 + (node.layer ?? 0),
         minHeight:
           customHeight === undefined &&
           isEmptyResultPlaceholder &&
@@ -2732,18 +2724,7 @@ export function NodeCard({
             aria-label={node.kind === "video" ? "视频功能导航" : node.kind === "audio" ? "音频功能导航" : "图片功能导航"}
             onPointerDown={(event) => event.stopPropagation()}
           >
-            <button
-              type="button"
-              className="result-text-action"
-              title="素材与提示词同步到对话器做同款"
-              onClick={(event) => {
-                event.stopPropagation();
-                onRemake();
-              }}
-            >
-              <Sparkles size={14} />
-              <span>做同款</span>
-            </button>
+
             <AssetPluginMenu
               plugins={mediaPlugins}
               mediaKind={node.kind as MediaPluginType}
@@ -2826,18 +2807,7 @@ export function NodeCard({
             aria-label="音频功能导航"
             onPointerDown={(event) => event.stopPropagation()}
           >
-            <button
-              type="button"
-              className="result-text-action"
-              title="素材与提示词同步到对话器做同款"
-              onClick={(event) => {
-                event.stopPropagation();
-                onRemake();
-              }}
-            >
-              <Sparkles size={14} />
-              <span>做同款</span>
-            </button>
+
             <AssetPluginMenu
               plugins={mediaPlugins}
               mediaKind="audio"
@@ -2896,6 +2866,7 @@ export function NodeCard({
           kind={node.kind === "video" ? "video" : "image"}
           title={`${node.title} 放大预览`}
           onClose={() => setViewerOpen(false)}
+          onSaveAnnotated={onSaveAnnotatedImage}
         />
       ) : null}
 
@@ -2941,8 +2912,7 @@ export function NodeCard({
                           aria-hidden="true"
                         />
                       </span>
-                      <strong>正在生成中…</strong>
-                      <small>完成后结果将自动显示在这里</small>
+                      <strong>生成中</strong>
                     </div>
                   )}
                 </div>
@@ -3001,6 +2971,7 @@ export function NodeCard({
               onChange={(prompt) => onUpdate({ prompt })}
               onAttach={onAttachInputAsset}
               onExpand={() => setPromptEditorOpen(true)}
+              placeholder="选择已安装的 Skill 与模型，并描述这个节点需要完成的任务。"
             />
           )}
 
@@ -3317,34 +3288,11 @@ export function NodeCard({
       {role === "execution" && (
         <div className="node-actions">
           <IconButton
-            label={
-              inputAssetValidation.valid
-                ? "重试节点"
-                : "输入素材超出当前模型限制"
-            }
-            onClick={onRun}
-            disabled={!inputAssetValidation.valid}
-          >
-            <RotateCcw size={15} />
-          </IconButton>
-          <IconButton
             label="从此节点重跑下游分支"
             onClick={onRerunBranch}
             disabled={!inputAssetValidation.valid}
           >
             <GitBranch size={15} />
-          </IconButton>
-          <IconButton
-            label="上移一层"
-            onClick={() => onUpdate({ layer: (node.layer ?? 0) + 1 })}
-          >
-            <ChevronUp size={15} />
-          </IconButton>
-          <IconButton
-            label="下移一层"
-            onClick={() => onUpdate({ layer: (node.layer ?? 0) - 1 })}
-          >
-            <ChevronDown size={15} />
           </IconButton>
           <button
             type="button"
@@ -3352,23 +3300,20 @@ export function NodeCard({
             title={
               !inputAssetValidation.valid
                 ? "输入素材超出当前模型限制"
-                : undefined
+                : node.status === "waiting" ||
+                    node.status === "running" ||
+                    node.status === "queued"
+                  ? "正在生成中，点一下可以再追加一轮生成"
+                  : node.status === "paused"
+                    ? "运行已暂停，点一下继续"
+                    : "运行节点"
             }
             onClick={onRun}
             onPointerDown={(event) => event.stopPropagation()}
-            disabled={
-              !inputAssetValidation.valid ||
-              node.status === "waiting" ||
-              node.status === "running" ||
-              node.status === "queued" ||
-              node.status === "paused"
-            }
+            // 生成中不禁用：允许边等结果边追加新一轮（2026-12-06 用户裁决）
+            disabled={!inputAssetValidation.valid}
           >
-            {node.status === "waiting" || node.status === "running" ? (
-              <LoaderCircle size={13} className="spin" aria-hidden="true" />
-            ) : (
-              <Play size={13} aria-hidden="true" />
-            )}
+            <Play size={13} aria-hidden="true" />
             运行节点
           </button>
         </div>

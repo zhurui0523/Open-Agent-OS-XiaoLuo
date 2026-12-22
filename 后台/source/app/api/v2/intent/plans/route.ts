@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "../../../../../db";
 import {
   intentConversations,
@@ -9,6 +9,7 @@ import { requireCanvasAccess } from "../../../../lib/authorization";
 import { mysqlNow } from "../../../../lib/mysql";
 import type { IntentPlan } from "../../../../types";
 import { normalizeIntentPlan } from "../../../../lib/intent-analysis";
+import { getProjectCanvasIds } from "../../../../lib/intent-store";
 
 export async function PATCH(request: Request) {
   try {
@@ -27,6 +28,7 @@ export async function PATCH(request: Request) {
     }
     await requireCanvasAccess(user.id, payload.canvasId, "edit");
     const db = await getDb();
+    const canvasIds = await getProjectCanvasIds(payload.canvasId);
     const [ownedPlan] = await db
       .select({ id: intentPlans.id })
       .from(intentPlans)
@@ -37,7 +39,7 @@ export async function PATCH(request: Request) {
       .where(
         and(
           eq(intentPlans.id, payload.planId),
-          eq(intentConversations.canvasId, payload.canvasId),
+          inArray(intentConversations.canvasId, canvasIds),
           eq(intentConversations.createdBy, user.id),
         ),
       )

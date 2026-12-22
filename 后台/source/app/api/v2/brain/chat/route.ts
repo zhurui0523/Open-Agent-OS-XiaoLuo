@@ -55,6 +55,6 @@ export async function POST(request: Request) {
     if (error instanceof BrainGatewayError) {
       return Response.json({ error: error.message }, { status: error.status });
     }
-    return jsonError(error, "智能创作模型调用失败");
+    return jsonError(error, "工作任务模型调用失败");
   }
 }

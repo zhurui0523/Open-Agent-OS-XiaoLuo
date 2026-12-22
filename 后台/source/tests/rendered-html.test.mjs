@@ -31,9 +31,9 @@ test("server-renders the connected XiaoLuoAgentOS shell", async () => {
   assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
 
   const html = await response.text();
-  assert.match(html, /<title>小逻Agent OS<\/title>/i);
-  assert.match(html, /小逻Agent OS/);
-  assert.match(html, /正在连接小逻Agent OS 云端内核/);
+  assert.match(html, /<title>open AI agent OS<\/title>/i);
+  assert.match(html, /open AI agent OS/);
+  assert.match(html, /正在连接open AI agent OS 云端内核/);
   assert.match(
     html,
     /<link[^>]+rel="icon"[^>]+href="\/xiaoluo-intent-mark\.png"/,
@@ -92,9 +92,9 @@ test("ships an empty extension engine that lets users create their own Skills", 
     /registry-stats|marketplace-heading|Skill 是执行能力，插件是独立运行器/,
   );
   assert.match(capabilityView, /修改 Skill/);
-  assert.match(capabilityView, /可用插件/);
-  assert.match(capabilityView, /私有插件/);
-  assert.match(capabilityView, /共享插件/);
+  assert.match(capabilityView, /插件独立管理：安装、启用、权限与固定到插件台/);
+  assert.match(capabilityView, /仅自己可见/);
+  assert.match(capabilityView, /当前账号还没有可用/);
   assert.match(
     capabilityView,
     /source === "private" && privatePackageItems\.length/,
@@ -104,7 +104,7 @@ test("ships an empty extension engine that lets users create their own Skills", 
     /value === "plugin" && source === "private"/,
   );
   assert.match(capabilityView, /系统不会预装开发文档中的具体 Skill/);
-  assert.match(capabilityView, /创建 Skill/);
+  assert.match(capabilityView, /创建或导入请直接在对话中描述需求或上传文件/);
   assert.match(capabilityView, /SchemaOptionBuilder/);
   assert.doesNotMatch(
     capabilityView,
@@ -259,7 +259,7 @@ test("uses an unbounded world-coordinate canvas with pointer-centered zoom", asy
   assert.match(contextMenu, /图片节点/);
   assert.match(contextMenu, /视频节点/);
   assert.match(contextMenu, /音频节点/);
-  assert.match(contextMenu, /文档节点/);
+  assert.doesNotMatch(contextMenu, /文档节点/);
   assert.doesNotMatch(contextMenu, /已安装 Skill/);
   assert.match(contextMenu, /添加插件/);
   assert.match(contextMenu, /item\.packageType === "plugin"/);
@@ -290,12 +290,10 @@ test("uses an unbounded world-coordinate canvas with pointer-centered zoom", asy
     canvasToolbar,
     /导入素材|添加卡片|连接节点|展开更多工具|canvas-toolbar-more/,
   );
-  assert.match(canvasToolbar, /WandSparkles/);
-  assert.match(canvasToolbar, /onClick=\{\(\) => onNavigate\("canvas"\)\}/);
-  assert.match(
-    canvasToolbar,
-    /tool-separator[\s\S]*进入灵境画布[\s\S]*打开画布管理/,
-  );
+  assert.match(canvasToolbar, /Share2/);
+  assert.match(canvasToolbar, /function chooseCanvasTool/);
+  assert.match(canvasToolbar, /onNavigate\("canvas"\)/);
+  assert.doesNotMatch(canvasToolbar, /画布管理|drawerOpen|PanelsTopLeft/);
   // 资产中心 / 能力中心 / 运行详情 / 设置 已经从导航条搬进画布底部浮条
   assert.doesNotMatch(
     canvasToolbar,
@@ -323,10 +321,10 @@ test("uses an unbounded world-coordinate canvas with pointer-centered zoom", asy
   assert.doesNotMatch(nodeCard, /Math\.max\(16|Math\.max\(24/);
   assert.doesNotMatch(styles, /width:\s*1240px|height:\s*720px/);
   assert.match(styles, /\.canvas-content[\s\S]*width:\s*0;[\s\S]*height:\s*0;/);
-  assert.match(appShell, /is-canvas-view/);
-  assert.match(styles, /\.is-canvas-view \.app-main[\s\S]*inset:\s*0;/);
-  assert.match(styles, /\.app-shell \.canvas-toolbar[\s\S]*flex-direction:\s*column;/);
-  assert.match(appShell, /<CanvasToolbar/);
+  assert.match(appShell, /<OsSidebar/);
+  assert.match(styles, /\.app-shell \.os-main[\s\S]*left:\s*248px;/);
+  assert.match(appShell, /<OsTopbar/);
+  assert.match(appShell, /<BrainWorkspaceView/);
   assert.doesNotMatch(appShell, /className="app-dock"/);
   assert.match(styles, /\.is-canvas-view \.minimap[\s\S]*bottom:\s*82px;[\s\S]*left:\s*24px;/);
   assert.match(canvasView, /minimapOpen/);
@@ -470,7 +468,7 @@ test("ships a persistent AI file system with versioned asset URIs", async () => 
   );
   assert.doesNotMatch(
     assetsView,
-    /任务中心|上传第一个文件|这里还没有文件|uploadRef|setSection\("tasks"\)/,
+    /运行与日志|任务中心|上传第一个文件|这里还没有文件|uploadRef|setSection\("tasks"\)/,
   );
   assert.doesNotMatch(assetsView, /来源|sourceFilter|sourceOptions|files\/lineage/);
   assert.doesNotMatch(assetsView, /initialAssets/);
@@ -854,12 +852,13 @@ test("isolates system administration from ordinary user settings", async () => {
   ]);
 
   assert.match(
-    shell,
-    /adminOpen && user\.platformRole === "system_admin"/,
+    settings,
+    /tab === "admin" && user\.platformRole === "system_admin"/,
   );
-  assert.match(shell, /onOpenAdmin/);
+  assert.doesNotMatch(shell, /onOpenAdmin/);
   assert.doesNotMatch(shell, /className="profile-menu"/);
-  assert.match(shell, /<AdminCenter/);
+  assert.doesNotMatch(shell, /<AdminCenter/);
+  assert.match(settings, /<AdminCenter[\s\S]{0,120}?embedded/);
   assert.match(settings, /user\.platformRole === "system_admin"/);
   assert.match(settings, /后台管理/);
   assert.match(settings, /onClick=\{onLogout\}/);

@@ -1,6 +1,8 @@
 path,kind,source,notes
 /,layout,app/layout.tsx,Next.js App Router
 /,page,app/page.tsx,Next.js App Router
+/apps/cad-studio,page,app/apps/cad-studio/page.tsx,Next.js App Router
+/apps/reference-review,page,app/apps/reference-review/page.tsx,Next.js App Router
 /share/[token],page,app/share/[token]/page.tsx,Next.js App Router
 isolated-worker/server.mjs,worker,isolated-worker/server.mjs,独立进程 worker HTTP 入口
 scripts/runtime-worker.mjs,worker,scripts/runtime-worker.mjs,常驻调度 worker

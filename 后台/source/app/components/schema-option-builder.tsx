@@ -29,16 +29,22 @@ function record(value: unknown): Record<string, unknown> {
 
 function rowsFromSchema(schema?: Record<string, unknown>): DropdownRow[] {
   const properties = record(schema?.properties);
-  return Object.entries(properties).map(([key, raw]) => {
+  return Object.entries(properties).flatMap(([key, raw]) => {
     const field = record(raw);
-    const enumeration = Array.isArray(field.enum) ? field.enum : [];
-    return {
-      key,
-      title: typeof field.title === "string" ? field.title : key,
-      options: enumeration.map(String).join(", "),
-      defaultValue:
-        field.default === undefined ? "" : String(field.default),
-    };
+    const enumeration = Array.isArray(field.enum)
+      ? field.enum.map(String).filter(Boolean)
+      : [];
+    // 仅展示真正的下拉选项配置；系统默认的 task/context 等普通输入参数不显示
+    if (!enumeration.length) return [];
+    return [
+      {
+        key,
+        title: typeof field.title === "string" ? field.title : key,
+        options: enumeration.join(", "),
+        defaultValue:
+          field.default === undefined ? "" : String(field.default),
+      },
+    ];
   });
 }
 

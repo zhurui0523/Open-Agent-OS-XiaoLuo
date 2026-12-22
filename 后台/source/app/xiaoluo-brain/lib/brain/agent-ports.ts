@@ -13,8 +13,10 @@
  */
 
 import type { ChatToolCapabilities } from "./chat-tools";
+import type { HookRule } from "./hooks";
 import type { RuntimeToolCaps } from "./prompts";
 import type { PreviewDocument } from "./preview";
+import type { ToolLifecycleEvent } from "./tool-recovery";
 import type {
   AskUserRequest,
   BrowserPort,
@@ -30,11 +32,14 @@ import type {
   ToolCall,
 } from "./types";
 import type { MemoryStore } from "./memory-store";
+import type { AgentGraphSnapshot } from "./agent-organization";
 import type {
   DesktopInspectArgs,
   DesktopOperateArgs,
   GenerateMediaArgs,
   OperateUiArgs,
+  PublishPluginArgs,
+  PublishPluginResult,
   SshExecArgs,
   WebOperateArgs,
   WebRecordArgs,
@@ -67,16 +72,62 @@ export interface ChatAgentConfig {
 }
 
 export const DEFAULT_CHAT_AGENT_CONFIG: ChatAgentConfig = {
-  maxStepsPerTurn: 40,
-  tokenBudgetSoft: 120000,
-  tokenBudgetHard: 200000,
+  // 编程 Agent 的单轮预算：40 步对多文件改动明显不够，容易半途软收尾。
+  // 抬到 80 步并配合预算压缩，让一个中等功能有机会在一轮内做完。
+  maxStepsPerTurn: 80,
+  tokenBudgetSoft: 160000,
+  tokenBudgetHard: 300000,
   stuckThreshold: 2,
   contextBudget: 140000,
   maxCompactsPerTurn: 3,
   maxToolResultChars: 4000,
-  turnWallClockSoftMs: 10 * 60_000,
-  turnWallClockHardMs: 25 * 60_000,
+  // 墙钟：15 分钟软提醒、40 分钟硬停；长任务靠心跳保持可见，而不是靠提前掐断
+  turnWallClockSoftMs: 15 * 60_000,
+  turnWallClockHardMs: 40 * 60_000,
 };
+
+/** 普通工作任务正式验收结果（Result Evaluator 同款两层判定） */
+export interface WorkTaskEvaluationOutcome {
+  passed: boolean;
+  total: number;
+  passedCount: number;
+  verdict: string;
+  reworkRounds: number;
+  unavailable?: string;
+  mediaAudit?: {
+    ran: boolean;
+    passed: boolean;
+    sampled: number;
+    passedCount: number;
+    modelId?: string;
+    unavailableReason?: string;
+    issues: string[];
+  };
+  failed: Array<{
+    text: string;
+    reason: string;
+    via?: "deterministic" | "model";
+  }>;
+}
+
+/** 普通工作任务的媒体视觉质量抽检口（宿主接视觉模型；未实现/无模型时如实报 ran:false） */
+export interface MediaVisualAuditPortResult {
+  ran: boolean;
+  passed: boolean;
+  totalImages: number;
+  sampled: number;
+  passedCount: number;
+  averageScore: number | null;
+  modelId?: string;
+  verdicts: Array<{
+    index: number;
+    passed: boolean;
+    score: number;
+    issues: string[];
+    reason: string;
+  }>;
+  unavailableReason?: string;
+}
 
 /** 一轮对话的产出 */
 export interface ChatTurnOutcome {
@@ -92,6 +143,10 @@ export interface ChatTurnOutcome {
   budgetExhausted?: boolean;
   /** 步数到顶的收尾方式：soft = 已补一次只写总结的收尾回合 */
   closedBy?: "soft";
+  /** 本轮是否有可验证进展；false 时宿主不要自动续跑 */
+  progressed?: boolean;
+  /** 普通工作任务合同验收结果（带合同才有） */
+  workEvaluation?: WorkTaskEvaluationOutcome;
 }
 
 // ---------- UI 事件载荷（宿主渲染的唯一依据） ----------
@@ -193,6 +248,93 @@ export interface VisionPort {
   modelVision?: boolean;
 }
 
+/** 服务端网页截图口：无头 Chrome 截图（不依赖桌面客户端；不实现则不注册 render_screenshot） */
+export interface RenderScreenshotRequest {
+  /** http(s) 地址；与 file 二选一 */
+  url?: string;
+  /** 工作区里的 HTML 文件相对路径；服务端自动起临时静态服务 */
+  file?: string;
+  /**
+   * 对话代码产物文件（write_code 产出，不在工作区文件系统里）：
+   * file 指定的是产物路径且工作区找不到时，服务端先把产物临时落到工作区再截图，
+   * 不再要求模型/老板手工复制一份到工作区。
+   */
+  codeFiles?: Array<{ path: string; content: string }>;
+  entryFile?: string;
+  width?: number;
+  height?: number;
+  waitMs?: number;
+  format?: "jpeg" | "png";
+  label?: string;
+}
+
+export interface RenderScreenshotResult {
+  dataUrl: string;
+  width: number;
+  height: number;
+  /** 截图在工作区内的相对路径（renders/...） */
+  path: string;
+  url: string;
+  title?: string;
+  consoleErrors: string[];
+  consoleLogs?: string[];
+  durationMs?: number;
+}
+
+/** 页面行为验证单步（verify_preview；DOM 交互或用例断言） */
+export interface PreviewVerifyStep {
+  action: "click" | "fill" | "select" | "press" | "assertText" | "assertNotText" | "assertVisible" | "wait";
+  /** CSS 选择器（优于 text 模糊匹配） */
+  selector?: string;
+  /** 可见文本 / aria-label / title / placeholder 模糊匹配 */
+  text?: string;
+  /** fill/select/press 的值（press 默认 Enter） */
+  value?: string;
+  /** assertText/assertNotText 要检查的文本 */
+  expected?: string;
+  waitMs?: number;
+  timeoutMs?: number;
+  label?: string;
+}
+
+export interface PreviewVerifyRequest {
+  url?: string;
+  file?: string;
+  codeFiles?: Array<{ path: string; content: string }>;
+  entryFile?: string;
+  width?: number;
+  height?: number;
+  waitMs?: number;
+  steps: PreviewVerifyStep[];
+}
+
+export interface PreviewVerifyStepResult {
+  index: number;
+  action: string;
+  label?: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface PreviewVerifyResult {
+  passed: boolean;
+  total: number;
+  passedCount: number;
+  steps: PreviewVerifyStepResult[];
+  url: string;
+  title?: string;
+  consoleErrors: string[];
+  durationMs?: number;
+}
+
+export interface RenderPort {
+  screenshot(req: RenderScreenshotRequest): Promise<RenderScreenshotResult>;
+  /** 页面行为验证（verify_preview）：交互步骤 + 断言，作为功能类验收的实测证据 */
+  verifyPreview?(req: PreviewVerifyRequest): Promise<PreviewVerifyResult>;
+  /** 当前会话模型是否支持图片输入；false 时截图只落盘、不塞进上下文 */
+  modelVision?(): boolean | Promise<boolean>;
+}
+
 /** 整桌控制口：全屏截图/全局键鼠（桌面端通道；默认关闭，需老板显式开启） */
 export interface DesktopPort {
   capture(): Promise<{ dataUrl: string; width: number; height: number }>;
@@ -243,6 +385,12 @@ export interface ChatAgentPorts {
   /** UI 事件出口：把卡片/旁白推进对话消息流（含 ask-card；老板应答走 answerAsk()） */
   postUI(kind: ChatUIKind, content: string, meta?: ChatUIEventMeta): void;
 
+  /**
+   * 工具生命周期观测口（可选）：planned → started → completed/failed/blocked。
+   * 服务端线程宿主把它写进事件流，崩溃恢复时按 toolCallId 判断 unknown-outcome。
+   */
+  onToolLifecycle?(event: ToolLifecycleEvent): void;
+
   /** 流式 UI 通道（可选）：begin 挂占位气泡，delta 逐字增长，end 收口；定稿走 postUI fromStream 去重 */
   streamUI?: {
     begin(): void;
@@ -269,6 +417,9 @@ export interface ChatAgentPorts {
     write?: boolean;
   };
 
+  /** 工作区 hooks.toml 规则：只列不跑；坏文件按空处理，与对话里的钩子加载同一份缓存 */
+  manifestHooks?: HookRule[];
+
   /** MCP 口（mcp__<server>__<tool> 外部工具；不实现则不注册） */
   mcp?: McpPort;
 
@@ -284,6 +435,9 @@ export interface ChatAgentPorts {
   /** 视觉/操作口（inspect_screen / operate_ui / read_browser_dom / navigate_browser；不实现则不注册） */
   vision?: VisionPort;
 
+  /** 服务端网页截图口（render_screenshot；无头 Chrome，不依赖桌面客户端；不实现则不注册） */
+  render?: RenderPort;
+
   /** 整桌控制口（desktop_screenshot / desktop_operate；不实现则不注册） */
   desktop?: DesktopPort;
   /** 外部浏览器口（web_* 五工具；CDP 接管系统 Edge/Chrome；不实现则不注册） */
@@ -298,11 +452,39 @@ export interface ChatAgentPorts {
   /** 长期记忆口（add_memory + 首轮注入；传入即常注册） */
   memory?: MemoryStore;
 
+  /** 协作板持久化口：进程重启/换宿主后协作图仍可恢复（宿主可用磁盘或数据库实现） */
+  collabStore?: {
+    load(): AgentGraphSnapshot | null;
+    save(snapshot: AgentGraphSnapshot): void;
+  };
+
+  /** 统一能力发现口（discover_capabilities；按工作区可见的统一 Manifest 检索并给出理由/下一步） */
+  discoverCapabilities?(req: {
+    query?: string;
+    kinds?: string[];
+    limit?: number;
+  }): Promise<string>;
+
+  /** 媒体视觉质量抽检口（普通工作任务交付图片时，由宿主用视觉模型看画面判定） */
+  auditMediaVisuals?(req: {
+    media: Array<{
+      kind: "image" | "video" | "audio" | "unknown";
+      url?: string;
+      width?: number;
+      height?: number;
+      duration?: number;
+    }>;
+    criteria?: string[];
+  }): Promise<MediaVisualAuditPortResult>;
+
   /** 程序库落盘口：write_code 成功 → 自动保存（宿主实现存储；失败不得抛出） */
   saveProgram?(artifact: CodeArtifact): Promise<void>;
 
   /** 本机落盘口：deploy_program 把产物写入本地工作区（桌面端通道；未实现则工具不注册） */
   deployProgram?(artifact: CodeArtifact, name?: string): Promise<DeployProgramResult>;
+
+  /** 发布插件口：publish_plugin 把最近一次代码产物发布并安装到插件台（宿主实现才注册） */
+  publishPlugin?(req: PublishPluginArgs & { artifact: CodeArtifact }): Promise<PublishPluginResult>;
 }
 
 // ---------- 能力推导（注册与说明共用一份，宿主换谁都是同一张表） ----------
@@ -324,6 +506,8 @@ export function chatToolCapabilities(ports: ChatAgentPorts): ChatToolCapabilitie
     gitEnabled: Boolean(ports.git),
     serviceEnabled: Boolean(ports.service),
     visionEnabled: Boolean(ports.vision),
+    renderEnabled: Boolean(ports.render),
+    renderVerifyEnabled: Boolean(ports.render?.verifyPreview),
     desktopEnabled: Boolean(ports.desktop),
     uiaEnabled: Boolean(ports.uia), // UIA-AGENT-CAPS
     webEnabled: Boolean(ports.webdriver),
@@ -331,11 +515,14 @@ export function chatToolCapabilities(ports: ChatAgentPorts): ChatToolCapabilitie
     sshEnabled: Boolean(ports.ssh), // SSH-AGENT
     browserEnabled: Boolean(ports.browser),
     memoryEnabled: Boolean(ports.memory),
+    capabilityDiscoveryEnabled: Boolean(ports.discoverCapabilities),
     deployEnabled: Boolean(ports.deployProgram),
+    publishPluginEnabled: Boolean(ports.publishPlugin),
     mcpTools: ports.mcp?.tools ?? [],
     mcpResourcesEnabled: Boolean(ports.mcp?.listResources && ports.mcp?.readResource),
     fuzzyFindEnabled: Boolean(ports.fs?.fuzzyFind),
     runCodeEnabled: Boolean(ports.fs?.writeFile && ports.command?.run),
+    appBridgeEnabled: true,
   };
 }
 
@@ -349,6 +536,7 @@ export function runtimeToolCaps(ports: ChatAgentPorts): RuntimeToolCaps {
     git: caps.gitEnabled,
     service: caps.serviceEnabled ?? false,
     vision: caps.visionEnabled ?? false,
+    render: caps.renderEnabled ?? false,
     desktop: caps.desktopEnabled ?? false,
     uia: caps.uiaEnabled ?? false, // UIA-CAPS
     web: caps.webEnabled ?? false, // WEB-DRIVE-CAPS
@@ -358,6 +546,8 @@ export function runtimeToolCaps(ports: ChatAgentPorts): RuntimeToolCaps {
     memory: caps.memoryEnabled ?? false,
     deploy: caps.deployEnabled ?? false,
     mcpTools: caps.mcpTools?.length ?? 0,
+    appBridge: caps.appBridgeEnabled !== false,
+    capabilityDiscovery: caps.capabilityDiscoveryEnabled === true,
   };
 }
 
@@ -371,4 +561,6 @@ export interface ChatAgentOptions {
   systemPrompt: string;
   /** 能力清单原文（技能隐式匹配用；不给则跳过技能提示注入） */
   capabilityCatalog?: string;
+  /** 当前子 Agent 嵌套深度（根对话为 0；子 Agent 每次派发 +1） */
+  subagentDepth?: number;
 }

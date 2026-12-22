@@ -5,104 +5,161 @@ import test from "node:test";
 const root = new URL("../", import.meta.url);
 const source = (path) => readFile(new URL(path, root), "utf8");
 
-test("the float bar switches between the canvas and the result panel", async () => {
-  const [styles, floatBar, appShell] = await Promise.all([
+test("the OS shell exposes the top-level workspaces", async () => {
+  const [styles, sidebar, topbar, appShell, brain, dock, canvas, settings, section] = await Promise.all([
     source("app/globals.css"),
-    source("app/components/canvas-float-bar.tsx"),
+    source("app/components/os-sidebar.tsx"),
+    source("app/components/os-topbar.tsx"),
     source("app/components/app-shell.tsx"),
-  ]);
-
-  // 七颗收进一条居中容器，不再各自绝对定位
-  assert.match(styles, /\.canvas-float-bar \{\s*position: fixed;[\s\S]*?bottom: 28px;[\s\S]*?left: 50%;/);
-  assert.match(styles, /\.canvas-float-bar \{[\s\S]*?transform: translateX\(-50%\);/);
-  // .app-main 是 fixed 层叠上下文，画布里的东西出不去；这条挂在壳上要越过 360 那两层遮罩，
-  // 又留在 1000 的对话框层下面
-  assert.match(styles, /\.canvas-float-bar \{\s*position: fixed;\s*z-index: 370;/);
-  assert.doesNotMatch(styles, /\.canvas-collapse-float/);
-  assert.doesNotMatch(styles, /\.brain-dock-float,\s*\.canvas-surface-float \{[^}]*position: absolute;/);
-  assert.doesNotMatch(styles, /\.brain-dock-float \{[^}]*right: 12px;/);
-
-  // 高亮的那一格就是当前界面，三边共用一套 active 样式；插件台是独立一屏，开着时另两格都不亮
-  assert.match(styles, /\.canvas-float-bar \.is-active \{/);
-  assert.match(floatBar, /className="canvas-float-bar"/);
-  assert.match(
-    floatBar,
-    /className=\{\s*"canvas-surface-float" \+\s*\(onCanvas && !brainDockOpen && !pluginsHubOpen \? " is-active" : ""\)/,
-  );
-  assert.match(
-    floatBar,
-    /className=\{\s*"brain-dock-float" \+\s*\(onCanvas && brainDockOpen && !pluginsHubOpen \? " is-active" : ""\)/,
-  );
-  assert.match(floatBar, /aria-label="画布"/);
-  assert.match(floatBar, /aria-label="小逻结果面板"/);
-  // 一格只管一个界面，按钮只报意图，互斥由壳来判
-  assert.match(floatBar, /onClick=\{\(\) => onAction\("brain-dock"\)\}/);
-  assert.match(floatBar, /onClick=\{\(\) => onAction\("canvas-surface"\)\}/);
-  assert.match(appShell, /case "brain-dock":[\s\S]*?setBrainDockOpen\(true\);/);
-  assert.match(appShell, /case "canvas-surface":[\s\S]*?setBrainDockOpen\(false\);/);
-
-  // 和左下角缩放条同高、同一条底线：bottom 28px + 44px，两者中心自然重合
-  assert.match(
-    styles,
-    /\.is-canvas-view \.zoom-controls \{[\s\S]*?bottom: 28px;[\s\S]*?height: 44px;/,
-  );
-  assert.match(
-    styles,
-    /\.canvas-float-bar > button \{[\s\S]*?width: 44px;\r?\n  height: 44px;/,
-  );
-  // 一排七颗，间隔一律，不给最后一颗额外留位；样式挂在容器上，新增入口自动继承
-  assert.match(styles, /\.canvas-float-bar \{[\s\S]*?gap: 8px;/);
-  assert.doesNotMatch(styles, /\.canvas-surface-float \{\s*margin-right/);
-  assert.match(floatBar, /<AppWindow size=\{18\} \/>/);
-  assert.match(floatBar, /<Frame size=\{18\} \/>/);
-  assert.match(floatBar, /<Puzzle size=\{18\} \/>/);
-});
-
-test("the four nav entries moved from the rail into the float bar", async () => {
-  const [styles, floatBar, canvasView, canvasToolbar, appShell] = await Promise.all([
-    source("app/globals.css"),
-    source("app/components/canvas-float-bar.tsx"),
+    source("app/components/brain-workspace-view.tsx"),
+    source("app/components/brain-result-dock.tsx"),
     source("app/components/canvas-view.tsx"),
-    source("app/components/canvas-toolbar.tsx"),
-    source("app/components/app-shell.tsx"),
+    source("app/components/settings-center.tsx"),
+    source("app/components/os-section-view.tsx"),
   ]);
 
-  // 导航条只剩选择/多选/画布/画布管理四颗，那四颗归底部浮条
-  assert.doesNotMatch(canvasToolbar, /打开资产中心|打开能力中心|运行详情|label="设置"/);
-  for (const label of ["资产中心", "能力中心", "运行详情", "设置"]) {
-    assert.match(floatBar, new RegExp(`aria-label="${label}"`));
+  for (const label of [
+    "能力库",
+    "文件存储",
+    "回收站",
+  ]) {
+    assert.match(sidebar, new RegExp(`label: "${label}"`));
   }
-  // 整条搬出画布，画布卸载了它也还在
-  assert.doesNotMatch(canvasView, /canvas-float-bar|canvas-float-nav/);
-  assert.match(appShell, /<CanvasFloatBar[\s\S]*?currentView=\{os\.view\}/);
-  // 同一排、同一套按钮样式，不再单独定义一遍尺寸
-  assert.match(styles, /\.canvas-float-bar > button \{/);
-  assert.doesNotMatch(styles, /\.canvas-float-nav,\r?\n\./);
+  // 五类能力收进一个入口，不再各占一级导航
+  for (const retired of ["Agent 中心", "Skill 中心", "应用中心", "label: \"Workflow\"", "生态集市"]) {
+    assert.doesNotMatch(sidebar, new RegExp(retired));
+  }
+  // AI Brain 已移到顶栏，不再占左侧导航
+  assert.match(topbar, /label: "AI Brain"/);
+  // 全局能力 / 文件 / 回收站页面不渲染整条顶栏，内容贴顶；「最近」列表仍保留
+  assert.match(topbar, /areasHidden/);
+  assert.match(appShell, /GLOBAL_LIBRARY_VIEWS/);
+  assert.match(appShell, /!GLOBAL_LIBRARY_VIEWS\.has\(os\.view\) && \(\s*<OsTopbar/);
+  assert.doesNotMatch(appShell, /areasHidden=\{GLOBAL_LIBRARY_VIEWS\.has\(os\.view\)\}/);
+  assert.match(styles, /\.app-shell\.is-global-library \.os-main \{\s*top: 0;[\s\S]{0,120}?left: 232px;[\s\S]{0,120}?border: 0;/);
+  // 全局页不能被记成任务工作区状态，否则从能力库点任务会又跳回能力库
+  assert.match(appShell, /GLOBAL_LIBRARY_VIEWS\.has\(os\.view\)\) return taskWorkspaceUi/);
+  assert.match(appShell, /target && !GLOBAL_LIBRARY_VIEWS\.has\(target\.view\)/);
+  assert.match(appShell, /if \(!key \|\| GLOBAL_LIBRARY_VIEWS\.has\(os\.view\)\) return;/);
+  assert.match(sidebar, /className="os-recent"/);
+  assert.match(sidebar, /!GLOBAL_LIBRARY_VIEWS\.has\(currentView\)/);
+  assert.doesNotMatch(sidebar, /\{!GLOBAL_LIBRARY_VIEWS\.has\(currentView\) && \(\s*<section className="os-recent"/);
+  assert.match(sidebar, /"assets",[\s\S]{0,40}?"trash",/);
 
-  assert.match(floatBar, /onClick=\{\(\) => onAction\("assets"\)\}/);
-  assert.match(floatBar, /onClick=\{\(\) => onAction\("capabilities"\)\}/);
-  assert.match(floatBar, /onClick=\{\(\) => onAction\("task-center"\)\}/);
-  assert.match(floatBar, /onClick=\{\(\) => onAction\("settings"\)\}/);
-  assert.match(appShell, /case "assets":[\s\S]*?os\.setView\("assets"\);/);
-  assert.match(appShell, /case "capabilities":[\s\S]*?os\.setView\("capabilities"\);/);
-  // 这两屏现在也带浮条，按钮就压在弹层上，所以再点一次要能收掉
-  assert.match(appShell, /case "task-center":[\s\S]*?setTaskCenterOpen\(\(open\) => !open\);/);
-  assert.match(appShell, /case "settings":[\s\S]*?setSettingsOpen\(\(open\) => !open\);/);
-  // 导航条不再需要这三个入参，画布也不再替浮条持有弹层状态
-  assert.doesNotMatch(canvasToolbar, /taskCenterOpen|onOpenSettings|onOpenTaskCenter/);
-  assert.doesNotMatch(canvasView, /taskCenterOpen|onOpenTaskCenter|onOpenSettings/);
-  assert.match(floatBar, /className=\{"canvas-float-nav" \+ \(taskCenterOpen \? " is-active" : ""\)\}/);
+  // 新建工作任务固定在侧栏顶部，创建后回到 AI Brain 的任务执行页
+  assert.match(sidebar, /新建工作任务/);
+  assert.match(appShell, /onNewTask=/);
+  assert.match(appShell, /os\.createTaskWorkspace\(\)/);
+
+  // 运行与日志、开发者中心等入口统一内嵌在设置弹窗，不再另开弹窗或跳整页
+  assert.doesNotMatch(sidebar, /view: "tasks"/);
+  assert.match(settings, /运行与日志/);
+  assert.match(settings, /selectTab\("tasks"\)/);
+  assert.match(settings, /<TaskCenter[\s\S]{0,200}?inline/);
+  assert.match(settings, /tab === "tasks"/);
+  assert.doesNotMatch(appShell, /onOpenTasks=/);
+
+  // 创建工厂不再占工作台和画布入口；开发者中心收进设置，不再占一级导航
+  assert.doesNotMatch(sidebar, /label: "创建工厂"/);
+  assert.doesNotMatch(sidebar, /label: "开发者中心"/);
+  assert.match(sidebar, /智能体 · 技能 · 应用 · 工作流/);
+  assert.match(settings, /settings-developer-entry/);
+  assert.match(settings, /开发者中心/);
+  assert.match(settings, /selectTab\("developer"\)/);
+  assert.match(settings, /tab === "developer"/);
+  assert.doesNotMatch(appShell, /onOpenDeveloper=/);
+  // 后台管理与账号与企业也复用同一个设置弹窗容器
+  assert.match(settings, /tab === "admin"/);
+  assert.match(settings, /<AdminCenter[\s\S]{0,120}?embedded/);
+  assert.match(settings, /<AccountCenter[\s\S]{0,120}?embedded/);
+  assert.match(settings, /settings-embedded-view/);
+  assert.match(styles, /\.settings-embedded-view \{/);
+  assert.match(styles, /\.admin-center-embedded \.admin-center-sidebar \{/);
+  assert.doesNotMatch(dock, /创建工厂|onOpenFactory/);
+  assert.doesNotMatch(dock, /开发者中心/);
+  assert.doesNotMatch(canvas, /onOpenFactory/);
+  assert.doesNotMatch(canvas, /onOpenDeveloper/);
+  // 创建工厂页只保留工厂自己的标题，不再叠加一层 os-section hero
+  assert.match(section, /mode !== "factory" && \([\s\S]{0,120}?os-section-header/);
+
+  // 导航挂在壳上，主内容区固定在侧栏和顶栏之间
+  assert.match(appShell, /<OsSidebar[\s\S]*?currentView=\{os\.view\}/);
+  assert.match(appShell, /<OsTopbar[\s\S]*?onNavigate=\{navigate\}/);
+  assert.match(styles, /\.app-shell \.os-main \{[\s\S]*?left: 248px;/);
+  assert.match(styles, /\.os-sidebar \{[\s\S]*?width: 232px;/);
+
+  // 每个工作区都有真实入口，不再靠底部浮条兜底
+  assert.match(appShell, /os\.view === "brain"[\s\S]*?<BrainWorkspaceView/);
+  assert.doesNotMatch(appShell, /os\.view === "tasks"/);
+  assert.match(appShell, /tasksOpen/);
+  assert.match(appShell, /<CapabilityHubView/);
+  assert.match(appShell, /activeView=\{os\.view\}/);
+  assert.match(appShell, /os\.view === "factory"[\s\S]*?mode="factory"/);
+  assert.match(
+    appShell,
+    /os\.view === "developer"[\s\S]*?<EcosystemView[\s\S]{0,120}?initialTab="developer"/,
+  );
+  assert.match(appShell, /os\.view === "canvas"[\s\S]*?<CanvasView/);
+  // 画布原有的左侧工具栏保留；底部浮条里的导航项并入侧栏，浮条本身删除
+  assert.match(appShell, /os\.view === "canvas"[\s\S]*?<CanvasToolbar/);
+  assert.doesNotMatch(appShell, /<CanvasFloatBar/);
+  assert.match(sidebar, /label: "文件存储"/);
+
+  // AI Brain 是任务图主界面，能力缺口和权限审批都在同屏可见
+  assert.match(brain, /brain-graph/);
+  assert.match(brain, /DceGapCard/);
+  assert.match(brain, /brain-rail/);
+  assert.match(brain, /submitIntent/);
+  assert.match(styles, /\.brain-workspace \{/);
+  assert.match(styles, /\.brain-graph \{/);
+  assert.match(styles, /\.brain-rail \{/);
 });
 
-test("the float bar centres on the window without a dock compensation", async () => {
-  const styles = await source("app/globals.css");
+test("the top bar exposes four area tabs and search lives in the capability hub", async () => {
+  const [topbar, styles, appShell, sidebar, hub, searchBox] = await Promise.all([
+    source("app/components/os-topbar.tsx"),
+    source("app/globals.css"),
+    source("app/components/app-shell.tsx"),
+    source("app/components/os-sidebar.tsx"),
+    source("app/components/capability-hub-view.tsx"),
+    source("app/components/os-search-box.tsx"),
+  ]);
 
-  // 它是 fixed 相对视口，50% 本身就是窗口中线，旧的那条补半个对话面板宽度的规则要删干净
+  // 顶栏按固定顺序：画布 → 工作台 → 插件台 → AI Brain
   assert.match(
-    styles,
-    /\.canvas-float-bar \{\s*position: fixed;\s*z-index: 370;\s*bottom: 28px;\s*left: 50%;/,
+    topbar,
+    /label: "画布"[\s\S]*label: "工作台"[\s\S]*label: "插件台"[\s\S]*label: "AI Brain"/,
   );
-  assert.doesNotMatch(styles, /\.canvas-view\.is-intent-docked \.canvas-float-bar/);
+  // 搜索已收口到能力中心，不再占用侧栏
+  assert.match(sidebar, /OS_NAV_ITEMS\.map/);
+  assert.match(hub, /<OsSearchBox workspaceId=\{os\.workspaceId\} \/>/);
+  assert.match(searchBox, /capability-hub-search-box capability-discovery-search/);
+  assert.doesNotMatch(topbar, /os-topbar-actions|os-running-pill|os-user-chip/);
+  assert.match(topbar, /onToggleSidebar/);
+  assert.match(topbar, /aria-label={sidebarCollapsed \? "展开左侧导航" : "收起左侧导航"}/);
+  assert.match(appShell, /is-sidebar-collapsed/);
+  assert.match(styles, /\.app-shell\.is-sidebar-collapsed \.os-sidebar \{/);
+  assert.match(styles, /\.app-shell\.is-sidebar-collapsed \.os-main \{/);
+  assert.match(styles, /\.os-search-results \{/);
+});
+
+test("the canvas keeps its left toolbar and drops the duplicate bottom bar", async () => {
+  const [appShell, toolbar, topbar, styles] = await Promise.all([
+    source("app/components/app-shell.tsx"),
+    source("app/components/canvas-toolbar.tsx"),
+    source("app/components/os-topbar.tsx"),
+    source("app/globals.css"),
+  ]);
+
+  assert.doesNotMatch(appShell, /<CanvasFloatBar/);
+  // 左侧只留画布工具（选择 / 多选 / 灵境画布），插件台入口归顶栏
+  assert.match(toolbar, /<MousePointer2/);
+  assert.match(toolbar, /<ListChecks/);
+  assert.match(toolbar, /共享画布/);
+  assert.match(topbar, /label: "插件台"/);
+  // 工具栏贴着侧栏右侧，不压住导航
+  assert.match(styles, /\.app-shell \.canvas-toolbar \{[\s\S]*?left: 248px;/);
+  assert.match(styles, /@media \(max-width: 1280px\) \{[\s\S]*?\.app-shell \.canvas-toolbar \{[\s\S]*?left: 88px;/);
 });
 
 test("the conversation no longer offers a full-window collapse mode", async () => {
@@ -125,41 +182,91 @@ test("the conversation no longer offers a full-window collapse mode", async () =
   );
 });
 
-test("the header keeps only the collapse button and drag still owns the width", async () => {
-  const [intentConsole, canvasView, styles] = await Promise.all([
+test("对话器固定挂载，可收起为气泡并再次展开", async () => {
+  const [intentConsole, canvasView, brain, styles] = await Promise.all([
     source("app/components/intent-console.tsx"),
     source("app/components/canvas-view.tsx"),
+    source("app/components/brain-workspace-view.tsx"),
     source("app/globals.css"),
   ]);
 
-  // 折叠是独立维度，删档位不能把它一起带走
-  assert.match(intentConsole, /label="折叠 Intent Console"/);
-  assert.doesNotMatch(intentConsole, /aria-label="对话面板宽度"/);
-  assert.doesNotMatch(intentConsole, /intent-dock-mode-group/);
-  assert.doesNotMatch(styles, /\.intent-dock-mode-group \{/);
+  assert.doesNotMatch(intentConsole, /折叠 Intent Console|onClose: \(\) => void/);
+  assert.doesNotMatch(canvasView, /ConversationRailTabs|setConsoleOpen\(false\)|收起右侧区域/);
+  // 对话器可收起，但必须保留气泡展开入口，不能永久消失
+  assert.match(brain, /brain-rail-collapse/);
+  assert.match(brain, /brain-rail-expand/);
+  assert.match(brain, /aria-label="收起对话器"/);
+  assert.match(brain, /aria-label="展开对话器"/);
+  assert.match(styles, /\.brain-rail-collapse/);
+  assert.match(styles, /\.brain-rail-expand/);
+  // 画布右栏不再受开关控制，固定挂载
+  assert.match(canvasView, /<div className="intent-dock"/);
   // 宽度只能靠把手拖，或把手上 Home 回默认，不再有预设档按钮
   assert.match(canvasView, /setIntentDockWidth\(clampIntentDockWidth\(intentDockWidth \+ 16\)\)/);
   assert.match(canvasView, /setIntentDockWidth\(INTENT_DOCK_DEFAULT_WIDTH\)/);
-  // 最窄一档和手动拖宽重叠，老板判定为多余，不能重新长回来
   assert.doesNotMatch(intentConsole, /"narrow"/);
   assert.doesNotMatch(intentConsole, /label="最窄"/);
   assert.doesNotMatch(intentConsole, /label="展开画布"/);
   assert.doesNotMatch(canvasView, /"narrow"/);
 });
 
-test("the float bar still shows inside the four screens it opens", async () => {
+test("the sidebar and top bar live outside the fixed main pane", async () => {
   const [styles, appShell] = await Promise.all([
     source("app/globals.css"),
     source("app/components/app-shell.tsx"),
   ]);
 
-  // 运行详情和设置是 360 的全屏遮罩，浮条要压过它们才谈得上常驻
-  assert.match(styles, /\.task-center-backdrop \{[\s\S]*?z-index: 360;/);
-  assert.match(styles, /\.settings-backdrop \{[\s\S]*?z-index: 360;/);
-  assert.match(styles, /\.canvas-float-bar \{\s*position: fixed;\s*z-index: 370;/);
-  // 浮条必须和遮罩同级挂在壳上：留在 .app-main 里再高的 z-index 也出不去那层 fixed 上下文
+  // 侧栏和顶栏必须和固定定位的 .os-main 同级挂在壳上
   assert.match(
     appShell,
-    /<\/main>[\s\S]*?<CanvasFloatBar[\s\S]*?\{taskCenterOpen && \(/,
+    /<OsSidebar[\s\S]*?<OsTopbar[\s\S]*?<main className="app-main os-main">/,
   );
+  assert.match(styles, /\.os-topbar \{[\s\S]*?position: fixed;[\s\S]*?left: 232px;/);
+  assert.match(styles, /\.app-shell \.os-main \{[\s\S]*?top: 60px;[\s\S]*?left: 248px;/);
+  // 运行与日志保持居中弹窗尺寸，不再铺成整页
+  assert.match(styles, /\.task-center\.task-center-modal \{/);
+  assert.match(styles, /height: min\(820px, 88vh\)/);
+});
+
+test("执行详情不再作为右侧独立页签，只保留任务页状态摘要", async () => {
+  const [brain, appShell, styles] = await Promise.all([
+    source("app/components/brain-workspace-view.tsx"),
+    source("app/components/app-shell.tsx"),
+    source("app/globals.css"),
+  ]);
+
+  assert.doesNotMatch(brain, /\[\s*"execution"\s*,\s*"执行详情"\s*\]/);
+  // 右侧只保留「对话」；系统事件、能力推荐都属于重复入口
+  assert.doesNotMatch(brain, /系统事件/);
+  assert.doesNotMatch(brain, /railTab === "events"/);
+  assert.doesNotMatch(brain, /能力推荐/);
+  assert.doesNotMatch(brain, /railTab|RailTab|brain-rail-tabs/);
+  assert.match(brain, /brain-rail-collapse/);
+  assert.doesNotMatch(appShell, /执行详情/);
+  assert.match(appShell, /is-brain-view/);
+
+  // 任务页顶部保留一行摘要：当前执行者、待审批和运行与日志入口
+  assert.match(brain, /brain-execution-meta/);
+  assert.match(brain, /当前执行者/);
+  assert.match(brain, /待审批/);
+  assert.match(brain, /onOpenRuns/);
+  assert.match(appShell, /onOpenRuns=\{\(\) => setTasksOpen\(true\)\}/);
+  assert.match(styles, /\.brain-execution-meta \{/);
+});
+
+test("回答操作行只保留复制与追问，不再提供新建对话", async () => {
+  const [panel, consoleSource] = await Promise.all([
+    source("app/components/xiaoluo-brain-panel.tsx"),
+    source("app/components/intent-console.tsx"),
+  ]);
+
+  assert.doesNotMatch(panel, /新建对话|onNewConversation|freshCid|newConversationSignal/);
+  assert.doesNotMatch(panel, /分叉对话|返回原对话|forkCurrentConversation|branchCid/);
+  assert.match(panel, /title="就这条回答继续追问"/);
+  assert.match(panel, /<span>追问<\/span>/);
+  assert.match(panel, /onQuoteText\(content, id, role\)/);
+  assert.match(consoleSource, /function followUpMessage/);
+  assert.doesNotMatch(consoleSource, /新建对话|requestNewConversation|onNewTaskWithMessage/);
+  assert.match(consoleSource, /setQuotedMessage\(\{ id, role, content \}\)/);
+  assert.match(consoleSource, /\.node-prompt-rich-input/);
 });

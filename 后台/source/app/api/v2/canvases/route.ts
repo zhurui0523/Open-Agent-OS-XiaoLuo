@@ -162,7 +162,7 @@ export async function POST(request: Request) {
       sourceCanvasId?: string;
     };
     const projectId = body.projectId ?? "";
-    const title = body.title?.trim().slice(0, 180) || "未命名画布";
+    const requestedTitle = body.title?.trim().slice(0, 180);
     await requireProjectAccess(user.id, projectId, "edit");
     const projects = await mysqlRows<ProjectRow>(
       "SELECT name FROM xiaoluo_v2_projects WHERE id = ? LIMIT 1",
@@ -171,6 +171,7 @@ export async function POST(request: Request) {
     if (!projects[0]) {
       return Response.json({ error: "项目不存在" }, { status: 404 });
     }
+    const title = requestedTitle || projects[0].name || "未命名画布";
     let sourceGraph: Awaited<ReturnType<typeof readCanvasGraph>> = null;
     if (body.sourceCanvasId) {
       await requireCanvasAccess(user.id, body.sourceCanvasId, "view");

@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import "./globals.css";
+import "mind-elixir/style.css";
 
-const title = "小逻Agent OS";
-const description = "小逻Agent OS——以意图驱动的 AI 工作台";
+const title = "open AI agent OS";
+const description = "open AI agent OS——以意图驱动的 AI 工作台";
 
 export async function generateMetadata(): Promise<Metadata> {
   const requestHeaders = await headers();

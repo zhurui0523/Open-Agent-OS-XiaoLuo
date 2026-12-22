@@ -12,7 +12,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { THREAD_EVENTS_ROOT, threadEventPath, type ThreadEvent } from "./event-log";
+import {
+  THREAD_EVENTS_ROOT,
+  rebuildThread,
+  threadEventPath,
+  type ThreadEvent,
+} from "./event-log";
 
 const TAIL_WINDOW_BYTES = 256 * 1024;
 const SEARCH_MAX_FILE_BYTES = 32 * 1024 * 1024;
@@ -251,6 +256,20 @@ export async function compactThreadEvents(userId: string, conversationId: string
     }
     if (Number.isFinite(seq) && keepSeqs.has(seq)) keepLines.push(line);
     else archiveLines.push(line);
+  }
+  // UI 投影要跟着裁剪一起续命：先把当前 UI 快照压成一条 ui_replace 放到保留段末尾。
+  // 否则那条 ui_replace 被归档后，主文件里的 ui_upsert 会从半截开始应用，刷新就丢旧卡片。
+  const projection = rebuildThread(events);
+  if (projection.uiEventCount > 0 && projection.uiMessages.length) {
+    const maxSeq = events[events.length - 1]?.seq ?? 0;
+    keepLines.push(
+      JSON.stringify({
+        seq: maxSeq + 1,
+        ts: Date.now(),
+        type: "ui_replace",
+        payload: { items: projection.uiMessages, compacted: true },
+      }),
+    );
   }
   const archiveDir = path.join(THREAD_EVENTS_ROOT, ".archive");
   await fs.mkdir(archiveDir, { recursive: true });

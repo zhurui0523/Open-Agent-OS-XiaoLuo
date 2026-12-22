@@ -76,8 +76,8 @@ test("接线事实：iframe 真调能力桥、插件台能开关授权、拒绝�
   assert.match(frame, /capability-response/);
   assert.match(frame, /hint: payload\.hint/);
 
-  const hub = readFileSync(new URL("../app/components/plugins-hub-panel.tsx", import.meta.url), "utf8");
-  assert.match(hub, /PluginCapabilitiesPanel/);
+  const settings = readFileSync(new URL("../app/components/settings-center.tsx", import.meta.url), "utf8");
+  assert.match(settings, /PluginCapabilitiesPanel/);
 
   const route = readFileSync(
     new URL("../app/api/v2/plugins/capability/route.ts", import.meta.url),

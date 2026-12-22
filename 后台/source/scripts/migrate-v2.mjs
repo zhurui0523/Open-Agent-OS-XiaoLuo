@@ -44,6 +44,7 @@ const migrations = [
   "0018_organization_member_confirmation",
   "0019_package_availabilities",
   "0020_user_storage_quotas",
+  "0022_session_events",
 ];
 
 async function tableExists(name) {
@@ -226,6 +227,7 @@ async function verify() {
     "xiaoluo_v2_workflow_versions",
     "xiaoluo_v2_workflow_installations",
     "xiaoluo_v2_package_availabilities",
+    "xiaoluo_v2_session_events",
   ];
   const absent = [];
   for (const table of expectedTables) {

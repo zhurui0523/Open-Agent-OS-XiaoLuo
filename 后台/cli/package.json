@@ -1,0 +1,13 @@
+{
+  "name": "@xiaoluo/agentos-cli",
+  "version": "1.0.0",
+  "description": "Open AI Agent OS P7 agentos CLI",
+  "type": "module",
+  "bin": {
+    "agentos": "./agentos.mjs"
+  },
+  "files": [
+    "agentos.mjs",
+    "README.md"
+  ]
+}

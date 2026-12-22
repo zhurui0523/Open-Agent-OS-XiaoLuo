@@ -9,13 +9,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Cpu,
-  Download,
   FolderOpen,
   HardDrive,
+  Link2,
   MemoryStick,
   Pause,
   Play,
-  Plus,
   Power,
   RefreshCw,
   Square,
@@ -46,6 +45,7 @@ interface LocalAiModel {
   gate: { ok: boolean; reason: string };
   custom?: boolean;
   filePath?: string;
+  downloadUrl?: string;
 }
 interface LocalAiHardware {
   tier: string;
@@ -140,10 +140,10 @@ export function LocalAiSettings({
   const [progress, setProgress] = useState<Record<string, DownloadEvent>>({});
   const [storageDraft, setStorageDraft] = useState("");
   const [startModelId, setStartModelId] = useState("");
-  const [tab, setTab] = useState<Modality>("text");
-  const [customOpen, setCustomOpen] = useState(false);
+  const [addMode, setAddMode] = useState<"local" | "url" | null>(null);
   const [customName, setCustomName] = useState("");
   const [customPath, setCustomPath] = useState("");
+  const [customUrl, setCustomUrl] = useState("");
   const [customContext, setCustomContext] = useState("8192");
 
   // DL-RETRY：下载失败/超时的模型集合（按钮显示「重试」）+ 提示自动消失定时器
@@ -197,9 +197,16 @@ export function LocalAiSettings({
       setSnapshot(data);
       setStorageDraft(data.config.storagePath);
       setStartModelId((current) => {
-        if (current && data.models.some((m) => m.id === current && m.installed)) return current;
-        const installed = data.models.find((m) => m.installed);
-        return data.config.defaultModelId || installed?.id || data.recommendedModelId;
+        const custom = data.models.filter((m) => m.custom);
+        const installed = custom.find((m) => m.installed);
+        if (current && custom.some((m) => m.id === current && m.installed)) return current;
+        if (
+          data.config.defaultModelId &&
+          custom.some((m) => m.id === data.config.defaultModelId && m.installed)
+        ) {
+          return data.config.defaultModelId;
+        }
+        return installed?.id || "";
       });
     }
   }, [bridge]);
@@ -351,9 +358,32 @@ export function LocalAiSettings({
       },
       "已添加本地模型",
     );
-    setCustomOpen(false);
+    setAddMode(null);
     setCustomName("");
     setCustomPath("");
+    setCustomContext("8192");
+  }
+
+  /** 通过开源模型直链添加（.gguf / .bin），下载完成后自动出现在模型库 */
+  async function submitUrlModel() {
+    const rawUrl = customUrl.trim();
+    if (!/^https?:\/\//i.test(rawUrl)) {
+      setError("请输入 http / https 开头的开源模型地址");
+      return;
+    }
+    const ok = await act(
+      "add-url-model",
+      {
+        name: customName.trim(),
+        url: rawUrl,
+        context: Number(customContext) || 8192,
+      },
+      "已添加模型，正在下载",
+    );
+    if (!ok) return;
+    setAddMode(null);
+    setCustomName("");
+    setCustomUrl("");
     setCustomContext("8192");
   }
 
@@ -373,7 +403,7 @@ export function LocalAiSettings({
           </div>
           <p className="local-ai-hint">
             本地大模型启动器依赖小逻桌面客户端（Electron 主进程托管推理引擎）。
-            当前处于网页模式，请打开桌面客户端后在设置中访问本页面。
+            当前处于网页模式，请打开桌面客户端后在「模型广场 → 本地 AI」中访问本页面。
           </p>
         </div>
       </div>
@@ -393,7 +423,9 @@ export function LocalAiSettings({
   const { engines, hardware, config, models } = snapshot;
   const textEngine = engines.text;
   const diffusionEngine = engines.diffusion;
-  const installedModels = models.filter((m) => m.installed);
+  // 模型库只展示用户自行添加的模型（本地文件或开源地址），不展示内置清单
+  const userModels = models.filter((m) => m.custom);
+  const installedModels = userModels.filter((m) => m.installed);
 
   function modelProgress(modelId: string) {
     const event = progress[modelId];
@@ -417,6 +449,7 @@ export function LocalAiSettings({
     const engine = model.modality === "text" ? textEngine : diffusionEngine;
     const isRunningModel = engine.status === "running" && engine.modelId === model.id;
     const gateOk = model.gate?.ok !== false;
+    const downloading = Boolean(model.downloading || prog);
     return (
       <div className="local-ai-model-row" key={model.id}>
         <div className="local-ai-model-info">
@@ -424,121 +457,40 @@ export function LocalAiSettings({
             {model.name}
             {isDefault && <span className="local-ai-tier-badge">默认</span>}
             {isRunningModel && <span className="local-ai-tier-badge is-live">运行中</span>}
-            {!gateOk && <span className="local-ai-tier-badge is-warn">硬件不满足</span>}
-            {model.custom && <span className="local-ai-tier-badge">自定义</span>}
+            {!gateOk && !downloading && <span className="local-ai-tier-badge is-warn">待处理</span>}
+            <span className="local-ai-tier-badge">{model.downloadUrl ? "开源地址" : "本地文件"}</span>
           </strong>
           <span className="local-ai-hint">{model.description}</span>
           <span className="local-ai-hint">
-            {formatBytes(model.sizeBytes)}
-            {model.fileCount > 1 ? " · " + model.fileCount + " 个文件" : ""}
+            {model.sizeBytes > 0
+              ? formatBytes(model.sizeBytes)
+              : downloading
+                ? "正在下载"
+                : "0 MB"}
             {model.context ? " · 上下文 " + model.context : ""}
-            {!model.custom ? " · 建议 " + (tierLabels[model.minTier] ?? model.minTier) : ""}
           </span>
-          {!gateOk && model.gate?.reason && (
-            <span className="local-ai-hint">门禁：{model.gate.reason}</span>
+          {!gateOk && !downloading && model.gate?.reason && (
+            <span className="local-ai-hint">{model.gate.reason}</span>
           )}
-          {model.license && (
-            <span className="local-ai-hint local-ai-license">许可提示：{model.license}</span>
-          )}
-          {/* DOWNLOAD_FEEDBACK_V2 全阶段状态提示：连接中/下载中/校验中/重试中/已暂停 */}
-          {prog &&
-            (prog.status === "queued" || (prog.status === "downloading" && !prog.percent)) ? (
-            <span className="local-ai-hint">⏳ 正在连接下载源，请稍候…</span>
-          ) : prog ? (
+          {prog && prog.status !== "done" ? (
             <span className="local-ai-progress-track">
               <span className="local-ai-progress" style={{ width: prog.percent + "%" }} />
               <em>
                 {prog.fileCount > 1
                   ? "第 " + prog.fileIndex + "/" + prog.fileCount + " 个文件 · "
                   : ""}
-                {prog.percent}%{prog.speed ? " · " + prog.speed : ""}
+                {prog.percent > 0 ? prog.percent + "%" : prog.status === "paused" ? "已暂停" : "下载中"}
+                {prog.speed ? " · " + prog.speed : ""}
                 {prog.status === "verifying" ? " · 校验中" : ""}
-                {prog.status === "retrying" ? " · 重试中（网络异常将自动重试 3 次）" : ""}
-                {prog.status === "paused" ? " · 已暂停" : ""}
+                {prog.status === "retrying" ? " · 重试中" : ""}
               </em>
             </span>
+          ) : downloading && !prog ? (
+            <span className="local-ai-hint">⏳ 正在准备下载…</span>
           ) : null}
         </div>
         <div className="local-ai-actions">
-          {!model.installed && !prog && model.downloading && !model.custom && !failed[model.id] && (
-            <button type="button" className="local-ai-btn" disabled>
-              <Pause size={13} /> 下载中…
-            </button>
-          )}
-          {!model.installed && !prog && failed[model.id] && !model.custom && (
-            <button
-              type="button"
-              className="local-ai-btn is-primary"
-              disabled={busy || !gateOk}
-              onClick={() => {
-                setFailed((prev) => {
-                  const next = { ...prev };
-                  delete next[model.id];
-                  return next;
-                });
-                setError("");
-                void (async () => {
-                  await act("cancel-download", { modelId: model.id });
-                  const ok = await act(
-                    "download-model",
-                    { modelId: model.id },
-                    "正在重试下载 " + model.name + "…",
-                  );
-                  if (ok) armStallTimer(model.id);
-                })();
-              }}
-            >
-              <RefreshCw size={13} /> 重试
-            </button>
-          )}
-          {!model.installed && !prog && !model.downloading && !model.custom && !failed[model.id] && (
-            <button
-              type="button"
-              className="local-ai-btn is-primary"
-              disabled={busy || !gateOk}
-              title={gateOk ? "" : model.gate?.reason || "当前硬件不满足该模型要求"}
-              onClick={() => {
-                if (!confirmDownload(model)) return;
-                // DOWNLOAD_FEEDBACK_V2 立即给出“准备中”反馈，等待主进程首个下载事件接管
-                setProgress((prev) => ({
-                  ...prev,
-                  [model.id]: { modelId: model.id, status: "queued" },
-                }));
-                void (async () => {
-                  const ok = await act(
-                    "download-model",
-                    { modelId: model.id },
-                    "正在下载 " + model.name + "…",
-                  );
-                  if (!ok) {
-                    // act 失败：清掉占位状态，让“下载”按钮重新出现（错误条已由 act 显示）
-                    setProgress((prev) => {
-                      const next = { ...prev };
-                      delete next[model.id];
-                      return next;
-                    });
-                    return;
-                  }
-                  // 15 秒内没收到任何下载事件 → 判定连接超时，给出明确提示并允许重试
-                  setTimeout(() => {
-                    setProgress((prev) => {
-                      const cur = prev[model.id];
-                      if (cur && (cur.status === "queued" || !cur.status)) {
-                        failDownload(
-                          model.id,
-                          model.name + " 下载请求超时：15 秒内未开始接收数据，点「重试」重新下载",
-                        );
-                      }
-                      return prev;
-                    });
-                  }, 15000);
-                })();
-              }}
-            >
-              <Download size={13} /> 下载
-            </button>
-          )}
-          {prog && prog.status !== "done" && (
+          {downloading && prog && prog.status !== "done" && (
             <>
               {prog.status === "paused" ? (
                 <button
@@ -563,11 +515,40 @@ export function LocalAiSettings({
                 type="button"
                 className="local-ai-btn"
                 disabled={busy}
-                onClick={() => void act("cancel-download", { modelId: model.id })}
+                onClick={() => void act("cancel-download", { modelId: model.id }, "已取消下载")}
               >
                 <Square size={12} /> 取消
               </button>
             </>
+          )}
+          {!model.installed && !downloading && model.downloadUrl && (
+            <button
+              type="button"
+              className="local-ai-btn is-primary"
+              disabled={busy}
+              onClick={() => {
+                setProgress((prev) => ({
+                  ...prev,
+                  [model.id]: { modelId: model.id, status: "queued" },
+                }));
+                void (async () => {
+                  const ok = await act(
+                    "download-model",
+                    { modelId: model.id },
+                    "正在重新下载 " + model.name + "…",
+                  );
+                  if (!ok) {
+                    setProgress((prev) => {
+                      const next = { ...prev };
+                      delete next[model.id];
+                      return next;
+                    });
+                  }
+                })();
+              }}
+            >
+              <RefreshCw size={13} /> 重新下载
+            </button>
           )}
           {model.installed && (
             <>
@@ -599,6 +580,9 @@ export function LocalAiSettings({
               </button>
             </>
           )}
+          {!model.installed && !downloading && !model.downloadUrl && (
+            <span className="local-ai-hint">本地文件不存在，请删除后重新添加</span>
+          )}
         </div>
       </div>
     );
@@ -607,36 +591,24 @@ export function LocalAiSettings({
   function renderModelLibrary() {
     return (
       <>
-        <div className="local-ai-tabs" role="tablist" aria-label="模型模态分组">
-          {MODALITIES.map((modality) => {
-            const count = models.filter((m) => m.modality === modality).length;
-            return (
-              <button
-                key={modality}
-                type="button"
-                role="tab"
-                aria-selected={tab === modality}
-                className={"local-ai-tab" + (tab === modality ? " is-active" : "")}
-                onClick={() => setTab(modality)}
-              >
-                {modalityLabels[modality]}（{count}）
-              </button>
-            );
-          })}
+        <div className="local-ai-actions">
+          <button
+            type="button"
+            className="local-ai-btn is-primary"
+            onClick={() => setAddMode(addMode === "local" ? null : "local")}
+          >
+            <FolderOpen size={13} /> 添加本地模型
+          </button>
+          <button
+            type="button"
+            className="local-ai-btn"
+            onClick={() => setAddMode(addMode === "url" ? null : "url")}
+          >
+            <Link2 size={13} /> 通过开源地址添加
+          </button>
+          <span className="local-ai-hint">不预置模型，按需添加 .gguf / .bin 文件或开源模型直链。</span>
         </div>
-        {tab === "text" && (
-          <div className="local-ai-actions">
-            <button
-              type="button"
-              className="local-ai-btn"
-              onClick={() => setCustomOpen((value) => !value)}
-            >
-              <Plus size={13} /> 添加本地模型
-            </button>
-            <span className="local-ai-hint">已有 GGUF 文件？可手动注册并启动，无需下载。</span>
-          </div>
-        )}
-        {tab === "text" && customOpen && (
+        {addMode === "local" && (
           <div className="local-ai-custom-form">
             <input
               className="local-ai-input"
@@ -670,7 +642,43 @@ export function LocalAiSettings({
             </span>
           </div>
         )}
-        {models.filter((m) => m.modality === tab).map(renderModelRow)}
+        {addMode === "url" && (
+          <div className="local-ai-custom-form">
+            <input
+              className="local-ai-input"
+              value={customName}
+              onChange={(event) => setCustomName(event.target.value)}
+              placeholder="模型名称（可选，默认取文件名）"
+            />
+            <input
+              className="local-ai-input"
+              value={customUrl}
+              onChange={(event) => setCustomUrl(event.target.value)}
+              placeholder="开源模型下载直链（https://… .gguf / .bin）"
+            />
+            <span className="local-ai-custom-row">
+              <input
+                className="local-ai-input"
+                value={customContext}
+                onChange={(event) => setCustomContext(event.target.value.replace(/\D/g, ""))}
+                placeholder="上下文长度"
+                style={{ width: 160 }}
+              />
+              <button type="button" className="local-ai-btn is-primary" disabled={busy || !customUrl.trim()} onClick={() => void submitUrlModel()}>
+                <Link2 size={13} /> 添加并下载
+              </button>
+            </span>
+            <span className="local-ai-hint">支持 HuggingFace、ModelScope 等开源模型的 .gguf / .bin 直链。</span>
+          </div>
+        )}
+        {userModels.length === 0 ? (
+          <div className="local-ai-empty">
+            <strong>还没有添加模型</strong>
+            <p>模型库默认留空。你可以添加本机已有的模型文件，或粘贴一个开源模型的下载直链。</p>
+          </div>
+        ) : (
+          userModels.map(renderModelRow)
+        )}
       </>
     );
   }
@@ -784,9 +792,9 @@ export function LocalAiSettings({
         </div>
 
         <div className="local-ai-card">
-          <div className="local-ai-step-head"><span className="local-ai-step-num">4</span> 下载大模型</div>
+          <div className="local-ai-step-head"><span className="local-ai-step-num">4</span> 添加大模型</div>
           <p className="local-ai-hint">
-            覆盖文本/图片/视频最新开源模型（Kimi K3、Qwen3.8、DeepSeek V4 等）；支持断点续传、多文件编排与完整性校验，也可手动添加本地已下载的模型文件。
+            模型库不预置任何默认模型。按需添加本机已有的 .gguf / .bin 文件，或粘贴开源模型的下载直链；添加后即可在本机启动使用。
           </p>
           {renderModelLibrary()}
         </div>
@@ -799,7 +807,7 @@ export function LocalAiSettings({
         <div className="local-ai-card">
           <div className="local-ai-step-head"><span className="local-ai-step-num">6</span> 试运行</div>
           {installedModels.length === 0 ? (
-            <p className="local-ai-hint">先完成上一步的模型下载。</p>
+            <p className="local-ai-hint">先完成上一步的模型添加或下载。</p>
           ) : (
             <div className="local-ai-actions">
               <button
@@ -826,7 +834,7 @@ export function LocalAiSettings({
       <div className="settings-section-heading">
         <div>
           <h3>本地 AI</h3>
-          <p>管理本地推理引擎与模型；运行中的模型会自动出现在对话框与画布节点的模型列表。</p>
+          <p>管理本地推理引擎与已添加的模型；运行中的模型会自动出现在对话框与画布节点的模型列表。</p>
         </div>
         <button
           type="button"

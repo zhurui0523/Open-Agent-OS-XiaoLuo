@@ -7,9 +7,11 @@
  *  - 空态：地址栏可直接输入网址
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+import { attachPreviewStorageBridge } from "../../lib/brain/preview";
 import type { PreviewDocument } from "../../lib/brain/preview";
+import { applyPreviewStorageMessage, readPreviewStorage } from "../../lib/brain/preview-storage";
 
 /** 外部打开统一通道：桌面桥 IPC 优先（shell.openExternal 确定性拉起默认浏览器），
  * 浏览器环境退化 window.open，再被弹窗拦截则程序化锚点点击。
@@ -100,7 +102,15 @@ export function SandboxFrame({
     <div
       style={
         fill
-          ? { ...styles.card, maxWidth: "none", height: "100%", display: "flex", flexDirection: "column" }
+          ? {
+              ...styles.card,
+              maxWidth: "none",
+              height: "100%",
+              border: "none",
+              borderRadius: 0,
+              display: "flex",
+              flexDirection: "column",
+            }
           : styles.card
       }
     >
@@ -147,6 +157,7 @@ export function BrowserFrame({
   height = 360,
   fill = false,
   reloadKey = 0,
+  storageScope,
 }: {
   preview?: PreviewDocument;
   initialUrl?: string;
@@ -154,6 +165,8 @@ export function BrowserFrame({
   fill?: boolean;
   /** AUTO-SVC-SYNC：外部计数变化（服务自动重启完成）→ 强制重载 iframe */
   reloadKey?: number;
+  /** 沙箱存储桥 scope（任务 + 入口文件）：快照存主应用 localStorage，刷新/重新运行不丢 */
+  storageScope?: string;
 }) {
   /** 手动导航覆盖：用户在地址框输了网址 → 压过沙箱档，按浏览器档渲染 */
   const [manualUrl, setManualUrl] = useState<string | null>(null);
@@ -165,6 +178,33 @@ export function BrowserFrame({
     setManualUrl(null);
   }, [preview]);
   const [runKey, setRunKey] = useState(0);
+  /** 沙箱存储桥：挂载后再读父页面 localStorage，避免服务端渲染与客户端首帧 srcDoc 不一致 */
+  const [storageHydrated, setStorageHydrated] = useState(false);
+  useEffect(() => {
+    setStorageHydrated(true);
+  }, []);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const sandboxScope = String(storageScope ?? "").trim();
+  useEffect(() => {
+    if (!sandboxed || !storageHydrated || !sandboxScope) return;
+    const onMessage = (event: MessageEvent) => {
+      const frame = iframeRef.current;
+      if (!frame || event.source !== frame.contentWindow) return;
+      applyPreviewStorageMessage(sandboxScope, event.data);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [sandboxed, storageHydrated, sandboxScope]);
+  // 重新运行/重载会改 runKey → 这里同步重读最新快照作为种子重新注入（依赖 runKey 是有意的）
+  const sandboxSrcDoc = useMemo(() => {
+    if (!sandboxed || !preview || !storageHydrated) return "";
+    if (!sandboxScope) return preview.srcDoc;
+    return attachPreviewStorageBridge(preview.srcDoc, {
+      scope: sandboxScope,
+      seed: readPreviewStorage(sandboxScope),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sandboxed, preview, storageHydrated, sandboxScope, runKey]);
   const [stack, setStack] = useState<string[]>(bootUrl ? [bootUrl] : []);
   const [idx, setIdx] = useState(bootUrl ? 0 : -1);
   const [draftUrl, setDraftUrl] = useState(bootUrl);
@@ -246,7 +286,15 @@ export function BrowserFrame({
     <div
       style={
         fill
-          ? { ...styles.card, maxWidth: "none", height: "100%", display: "flex", flexDirection: "column" }
+          ? {
+              ...styles.card,
+              maxWidth: "none",
+              height: "100%",
+              border: "none",
+              borderRadius: 0,
+              display: "flex",
+              flexDirection: "column",
+            }
           : styles.card
       }
     >
@@ -318,9 +366,10 @@ export function BrowserFrame({
       </div>
       {sandboxed && preview ? (
         <iframe
-          key={runKey + "-sandbox"}
+          ref={iframeRef}
+          key={runKey + "-sandbox-" + (storageHydrated ? "ready" : "boot")}
           title={`小逻预览：${preview.title}`}
-          srcDoc={preview.srcDoc}
+          srcDoc={sandboxSrcDoc}
           sandbox={preview.sandbox}
           style={fill ? { ...styles.frame, flex: 1, minHeight: 0, height: "auto" } : { ...styles.frame, height }}
         />

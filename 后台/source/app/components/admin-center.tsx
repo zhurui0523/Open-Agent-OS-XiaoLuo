@@ -5,7 +5,7 @@ import {
   Building2,
   Check,
   CircleAlert,
-  ClipboardList,
+  Cpu,
   FileText,
   HardDrive,
   Image as ImageIcon,
@@ -28,15 +28,22 @@ import {
   useState,
   type FormEvent,
 } from "react";
-import type { AccountUser } from "../types";
+import type { AccountUser, ModelProviderTemplate } from "../types";
+import { AdminOfficialModels } from "./admin-official-models";
 import { AdminOperations } from "./admin-operations";
 import { useAppDialog } from "./app-dialog";
 
-type AdminTab = "overview" | "users" | "enterprises" | "organizations";
+type AdminTab =
+  | "overview"
+  | "users"
+  | "enterprises"
+  | "official-models";
 
 interface AdminCenterProps {
   user: AccountUser;
+  modelProviders?: ModelProviderTemplate[];
   onClose: () => void;
+  embedded?: boolean;
 }
 
 interface ManagedUser {
@@ -133,7 +140,12 @@ function formatBytes(value: number) {
   return `${(value / 1024 ** 3).toFixed(2)} GB`;
 }
 
-export function AdminCenter({ user, onClose }: AdminCenterProps) {
+export function AdminCenter({
+  user,
+  modelProviders = [],
+  onClose,
+  embedded = false,
+}: AdminCenterProps) {
   const dialog = useAppDialog();
   const [tab, setTab] = useState<AdminTab>("overview");
   const [users, setUsers] = useState<ManagedUser[]>([]);
@@ -203,12 +215,11 @@ export function AdminCenter({ user, onClose }: AdminCenterProps) {
       const timer = window.setTimeout(() => void loadUsers(), 0);
       return () => window.clearTimeout(timer);
     }
-    if (tab === "enterprises" && applications.length === 0) {
-      const timer = window.setTimeout(() => void loadApplications(), 0);
-      return () => window.clearTimeout(timer);
-    }
-    if (tab === "organizations" && organizations.length === 0) {
-      const timer = window.setTimeout(() => void loadOrganizations(), 0);
+    if (tab === "enterprises" && (applications.length === 0 || organizations.length === 0)) {
+      const timer = window.setTimeout(() => {
+        if (applications.length === 0) void loadApplications();
+        if (organizations.length === 0) void loadOrganizations();
+      }, 0);
       return () => window.clearTimeout(timer);
     }
   }, [
@@ -357,32 +368,38 @@ export function AdminCenter({ user, onClose }: AdminCenterProps) {
 
   return (
     <div
-      className="admin-center-backdrop"
+      className={
+        embedded ? "admin-center-embed-root" : "admin-center-backdrop"
+      }
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (!embedded && event.target === event.currentTarget) onClose();
       }}
     >
       <section
-        className="admin-center"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="admin-center-title"
+        className={
+          embedded ? "admin-center admin-center-embedded" : "admin-center"
+        }
+        role={embedded ? undefined : "dialog"}
+        aria-modal={embedded ? undefined : true}
+        aria-labelledby={embedded ? undefined : "admin-center-title"}
       >
-        <header>
-          <div>
-            <span className="eyebrow">SYSTEM ADMINISTRATION</span>
-            <h2 id="admin-center-title">后台管理</h2>
-          </div>
-          <button
-            type="button"
-            className="icon-button"
-            onClick={onClose}
-            aria-label="关闭后台管理"
-          >
-            <X size={19} />
-          </button>
-        </header>
+        {!embedded && (
+          <header>
+            <div>
+              <span className="eyebrow">SYSTEM ADMINISTRATION</span>
+              <h2 id="admin-center-title">后台管理</h2>
+            </div>
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onClose}
+              aria-label="关闭后台管理"
+            >
+              <X size={19} />
+            </button>
+          </header>
+        )}
 
         <div className="admin-center-layout">
           <aside className="admin-center-sidebar">
@@ -417,16 +434,16 @@ export function AdminCenter({ user, onClose }: AdminCenterProps) {
                 onClick={() => setTab("enterprises")}
               >
                 <Building2 size={17} />
-                <span>企业审核</span>
+                <span>企业管理</span>
                 {applications.length > 0 && <i>{applications.length}</i>}
               </button>
               <button
                 type="button"
-                className={tab === "organizations" ? "active" : ""}
-                onClick={() => setTab("organizations")}
+                className={tab === "official-models" ? "active" : ""}
+                onClick={() => setTab("official-models")}
               >
-                <ClipboardList size={17} />
-                <span>企业列表</span>
+                <Cpu size={17} />
+                <span>平台模型</span>
               </button>
             </nav>
             <div className="admin-access-note">
@@ -450,6 +467,20 @@ export function AdminCenter({ user, onClose }: AdminCenterProps) {
             )}
 
             {tab === "overview" && <AdminOperations />}
+
+            {tab === "official-models" && (
+              <section className="admin-official-models">
+                <div className="admin-panel-heading">
+                  <div>
+                    <h3>平台模型</h3>
+                    <p>
+                      由小逻统一提供 API Key 的模型，保存后所有用户的模型广场都会显示并可直接调用。
+                    </p>
+                  </div>
+                </div>
+                <AdminOfficialModels modelProviders={modelProviders} />
+              </section>
+            )}
 
             {tab === "users" && (
               <section className="admin-users-panel">
@@ -619,126 +650,125 @@ export function AdminCenter({ user, onClose }: AdminCenterProps) {
               <section className="admin-enterprises-panel">
                 <div className="admin-panel-heading">
                   <div>
-                    <h3>企业审核</h3>
-                    <p>审核普通用户提交的企业空间申请。</p>
+                    <h3>企业管理</h3>
+                    <p>审核普通用户提交的企业空间申请，并查看平台所有已注册企业的状态与规模。</p>
                   </div>
                   <button
                     type="button"
                     className="secondary-button"
-                    onClick={() => void loadApplications()}
+                    onClick={() => {
+                      void loadApplications();
+                      void loadOrganizations();
+                    }}
                   >
                     <RefreshCcw size={15} /> 刷新
                   </button>
                 </div>
-                <div className="admin-enterprise-list">
-                  {applications.map((application) => (
-                    <article key={application.id}>
-                      <div>
-                        <b>{application.organizationName}</b>
-                        <small>
-                          社会信用代码：{application.registrationCode || "未填写"}
-                        </small>
-                      </div>
-                      <div>
-                        <b>{application.applicantName}</b>
-                        <small>
-                          {application.applicantEmail} · 手机尾号{" "}
-                          {application.phoneLast4 ?? "未绑定"}
-                        </small>
-                      </div>
-                      <p>{application.note || "未填写申请说明"}</p>
-                      <span>
-                        <button
-                          type="button"
-                          className="secondary-button"
-                          onClick={() =>
-                            reviewApplication(application.id, "reject")
-                          }
-                          disabled={pending}
-                        >
-                          拒绝
-                        </button>
-                        <button
-                          type="button"
-                          className="primary-button"
-                          onClick={() =>
-                            reviewApplication(application.id, "approve")
-                          }
-                          disabled={pending}
-                        >
-                          通过
-                        </button>
-                      </span>
-                    </article>
-                  ))}
-                  {!loading && applications.length === 0 && (
-                    <div className="admin-empty-state">当前没有待审核的企业申请。</div>
-                  )}
-                  {loading && (
-                    <div className="admin-empty-state">
-                      <LoaderCircle className="spin" size={17} /> 申请数据加载中…
-                    </div>
-                  )}
-                </div>
-              </section>
-            )}
 
-            {tab === "organizations" && (
-              <section className="admin-enterprises-panel">
-                <div className="admin-panel-heading">
-                  <div>
-                    <h3>企业列表</h3>
-                    <p>查看平台上所有已注册企业的状态、负责人与成员规模。</p>
+                <div className="admin-enterprise-block">
+                  <div className="admin-enterprise-block-head">
+                    <h4>企业审核</h4>
+                    <span>
+                      {applications.length > 0
+                        ? `${applications.length} 个待审核`
+                        : "暂无待审核申请"}
+                    </span>
                   </div>
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    onClick={() => void loadOrganizations()}
-                  >
-                    <RefreshCcw size={15} /> 刷新
-                  </button>
+                  <div className="admin-enterprise-list">
+                    {applications.map((application) => (
+                      <article key={application.id}>
+                        <div>
+                          <b>{application.organizationName}</b>
+                          <small>
+                            社会信用代码：{application.registrationCode || "未填写"}
+                          </small>
+                        </div>
+                        <div>
+                          <b>{application.applicantName}</b>
+                          <small>
+                            {application.applicantEmail} · 手机尾号{" "}
+                            {application.phoneLast4 ?? "未绑定"}
+                          </small>
+                        </div>
+                        <p>{application.note || "未填写申请说明"}</p>
+                        <span>
+                          <button
+                            type="button"
+                            className="secondary-button"
+                            onClick={() =>
+                              reviewApplication(application.id, "reject")
+                            }
+                            disabled={pending}
+                          >
+                            拒绝
+                          </button>
+                          <button
+                            type="button"
+                            className="primary-button"
+                            onClick={() =>
+                              reviewApplication(application.id, "approve")
+                            }
+                            disabled={pending}
+                          >
+                            通过
+                          </button>
+                        </span>
+                      </article>
+                    ))}
+                    {!loading && applications.length === 0 && (
+                      <div className="admin-empty-state">当前没有待审核的企业申请。</div>
+                    )}
+                  </div>
                 </div>
-                <div className="admin-enterprise-list">
-                  {organizations.map((organization) => (
-                    <article key={organization.id}>
-                      <div>
-                        <b>{organization.name}</b>
-                        <small>
-                          社会信用代码：
-                          {organization.registrationCode || "未填写"}
-                        </small>
-                      </div>
-                      <div>
-                        <b>{organization.adminNames || "暂无管理员"}</b>
-                        <small>
-                          创建人：{organization.creatorName ?? "未知"}
-                          {organization.creatorUsername
-                            ? ` @${organization.creatorUsername}`
-                            : ""}
-                        </small>
-                      </div>
-                      <div>
-                        <b>{Number(organization.memberCount)} 名成员</b>
-                        <small>创建于 {formatDateTime(organization.createdAt)}</small>
-                      </div>
-                      <span>
-                        <em
-                          className={`admin-org-status is-${organization.status}`}
-                        >
-                          {ORG_STATUS_LABEL[organization.status]}
-                        </em>
-                      </span>
-                    </article>
-                  ))}
-                  {!loading && organizations.length === 0 && (
-                    <div className="admin-empty-state">当前还没有任何企业。</div>
-                  )}
-                  {loading && (
-                    <div className="admin-empty-state">
-                      <LoaderCircle className="spin" size={17} /> 企业数据加载中…
-                    </div>
-                  )}
+
+                <div className="admin-enterprise-block">
+                  <div className="admin-enterprise-block-head">
+                    <h4>企业列表</h4>
+                    <span>共 {organizations.length} 家企业</span>
+                  </div>
+                  <div className="admin-enterprise-list">
+                    {organizations.map((organization) => (
+                      <article key={organization.id}>
+                        <div>
+                          <b>{organization.name}</b>
+                          <small>
+                            社会信用代码：
+                            {organization.registrationCode || "未填写"}
+                          </small>
+                        </div>
+                        <div>
+                          <b>{organization.adminNames || "暂无管理员"}</b>
+                          <small>
+                            创建人：{organization.creatorName ?? "未知"}
+                            {organization.creatorUsername
+                              ? ` @${organization.creatorUsername}`
+                              : ""}
+                          </small>
+                        </div>
+                        <div>
+                          <b>{Number(organization.memberCount)} 名成员</b>
+                          <small>创建于 {formatDateTime(organization.createdAt)}</small>
+                        </div>
+                        <span>
+                          <em
+                            className={`admin-org-status is-${organization.status}`}
+                          >
+                            {ORG_STATUS_LABEL[organization.status]}
+                          </em>
+                        </span>
+                      </article>
+                    ))}
+                    {!loading && organizations.length === 0 && (
+                      <div className="admin-empty-state">当前还没有任何企业。</div>
+                    )}
+                  </div>
                 </div>
+
+                {loading && (
+                  <div className="admin-empty-state">
+                    <LoaderCircle className="spin" size={17} /> 企业数据加载中…
+                  </div>
+                )}
               </section>
             )}
           </main>

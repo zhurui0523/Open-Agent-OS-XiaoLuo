@@ -31,12 +31,19 @@ export function validateRuntimeModel(
   model: ModelRow | undefined,
   kind: NodeKind,
 ) {
+  const modelSupportsNode = (model: ModelRow) => {
+    const modalities = parseJson<NodeKind[]>(model.modalitiesJson, []);
+    // 文档由文本模型生成，模型库通常没有独立 document 模态。
+    return (
+      modalities.includes(kind) ||
+      (kind === "document" && modalities.includes("text"))
+    );
+  };
   if (!capability) {
     if (!model?.enabled) {
       throw new Error("节点未选择可用模型");
     }
-    const modalities = parseJson<NodeKind[]>(model.modalitiesJson, []);
-    if (!modalities.includes(kind)) {
+    if (!modelSupportsNode(model)) {
       throw new Error(`所选模型不支持 ${kind} 节点`);
     }
     return;
@@ -49,8 +56,7 @@ export function validateRuntimeModel(
     throw new Error("当前 Skill 需要模型，但节点尚未选择可用模型");
   }
   if (!model) return;
-  const modalities = parseJson<NodeKind[]>(model.modalitiesJson, []);
-  if (!modalities.includes(kind)) {
+  if (!modelSupportsNode(model)) {
     throw new Error(`所选模型不支持 ${kind} 节点`);
   }
   if (

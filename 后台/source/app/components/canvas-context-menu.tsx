@@ -252,7 +252,6 @@ export function CanvasContextMenu({
             ["image", "图片节点", ImageIcon],
             ["video", "视频节点", Video],
             ["audio", "音频节点", AudioLines],
-            ["document", "文档节点", FileOutput],
           ] as const).map(([kind, label, Icon]) => (
             <button
               key={kind}
@@ -302,7 +301,6 @@ export function CanvasContextMenu({
             ["image", "图片占位卡片", ImageIcon],
             ["video", "视频占位卡片", Video],
             ["audio", "音频占位卡片", AudioLines],
-            ["document", "文档占位卡片", FileOutput],
           ] as const).map(([kind, label, Icon]) => (
             <button
               key={kind}
@@ -406,7 +404,7 @@ export function CanvasContextMenu({
               <Puzzle size={17} />
               <span>
                 安装插件
-                <small>前往能力中心</small>
+                <small>前往 Skill 中心</small>
               </span>
             </button>
           )}
@@ -514,7 +512,7 @@ export function CanvasContextMenu({
             <Shapes size={17} />
             <span>
               类型排序
-              <small>文本、图片、视频、音频、文档分组</small>
+              <small>文本、图片、视频、音频分组</small>
             </span>
             {arrangeMode === "type" && <Check size={16} />}
           </button>

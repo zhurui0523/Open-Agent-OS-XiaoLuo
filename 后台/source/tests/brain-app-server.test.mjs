@@ -645,6 +645,24 @@ test("接线事实：宿主按句柄交回的 seq 重定水位，事件流不会
   assert.match(clientSource, /rebaseSeq\(conversationId: string, seq: number\)/, "客户端没有重定水位的入口");
   assert.match(hookSource, /if \(handle\.seq < lastSeqRef\.current\)/, "起线程后没对表：旧水位会把新那世每条事件都当重复");
   assert.match(hookSource, /client\.rebaseSeq\(/, "水位没同步给客户端，重连的 since 还是按旧纪元要补发");
+  // 停止按钮先本地收口：线程在服务重启后已不在，不能等 turn/interrupt 回来才退忙态
+  const stopBlock = hookSource.slice(
+    hookSource.indexOf("const stop = useCallback"),
+    hookSource.indexOf("// 卸载：断开事件流"),
+  );
+  assert.match(stopBlock, /setPhase\("idle"\)/, "停止没有立刻退掉「进行中」");
+  assert.match(stopBlock, /threadReadyRef\.current = false/, "线程不在时没有标记下一轮重建");
+  assert.match(stopBlock, /watchRef\.current\?\.close\(\)/, "线程不在时没断开旧的死事件流");
+  // 晚到的旧回合结果必须插回原回合，不能落到新提问后面
+  assert.match(hookSource, /function orderMessagesByTurn\(/);
+  assert.match(hookSource, /function renumberTurnsFromUsers\(/);
+  assert.match(hookSource, /const displayTurnRef = useRef\(0\)/);
+  assert.match(hookSource, /messagesRef\.current = orderMessagesByTurn\(\[\.\.\.messagesRef\.current, msg\]\)/);
+  assert.match(hookSource, /setMessages\(restoredTurned\)/);
+  assert.match(hookSource, /turnId: activeTurnId/);
+  assert.match(hookSource, /displayTurnRef\.current = turnId/);
+  assert.match(hookSource, /const mappedTurnId = event\.turnId \? kernelTurnMapRef\.current\.get\(event\.turnId\)/);
+  assert.match(hookSource, /kernelTurnMapRef\.current\.set\(event\.turnId, displayTurnRef\.current/);
 });
 
 test("接线事实：SSE 解析只有一份，两种宿主共用", async () => {
@@ -1219,7 +1237,7 @@ test("MCP 调用搬到线上：port=mcp call=callTool 带公开名与参数，�
   );
 });
 
-test("本机落盘搬到线上：产物整包交宿主，宿主给的目录名就是模型看到的交付凭据", async () => {
+test("本机落盘统一到服务端工作区：交付目录带绝对路径，run_command 能直接找到源码", async () => {
   const model = scriptedModel([
     { toolCall: { name: "write_code", arguments: { files: [{ path: "worker.py", language: "python", content: "import sys\n\n\ndef main():\n    print('worker ok', sys.version_info[:2])\n\n\nif __name__ == '__main__':\n    main()\n" }], notes: "跑一下打个招呼" } } },
     { toolCall: { name: "deploy_program", arguments: { name: "worker" } } },
@@ -1233,18 +1251,15 @@ test("本机落盘搬到线上：产物整包交宿主，宿主给的目录名�
   });
   attachThreadListener(USER, cid, host.onEvent);
   await ok(USER, "turn/start", { conversationId: cid, text: "把这个小脚本落到我机器上" });
-
-  const asked = await host.waitFor((e) => e.method === "event/tool-request" && e.call === "deployProgram");
-  assert.ok(asked, "deploy 没走反向通道：" + JSON.stringify(host.events.map((e) => e.method)));
-  assert.equal(asked.port, "deploy");
-  assert.equal(asked.args[0].files[0].path, "worker.py", "写的是宿主这台机器的目录，产物得整包搬过去");
-  assert.equal(asked.args[1], "worker");
-
-  await ok(USER, "tool/decide", { conversationId: cid, requestId: asked.requestId, ok: true, result: { dir: "deploy/worker", fileCount: 1 } });
   await host.untilIdle();
-  assert.match(lastToolReplies(model), /deploy\/worker/, "宿主落盘出来的目录名要回流，模型后面 run_command/start_service 的 cwd 靠它");
+
+  const deployRequests = host.events.filter((e) => e.method === "event/tool-request" && e.call === "deployProgram");
+  assert.equal(deployRequests.length, 0, "部署不能写到桌面那棵工作区树，必须和服务端 fs/command 同根");
+
   const delivery = host.events.find((e) => e.kind === "delivery-card");
-  assert.equal(delivery?.meta?.delivery?.dir, "deploy/worker", "交付卡的去向得写宿主给的那个目录");
+  assert.match(delivery?.meta?.delivery?.dir ?? "", /^worker-/, "交付卡要有唯一项目目录");
+  assert.ok(path.isAbsolute(delivery?.meta?.delivery?.path ?? ""), "交付卡必须带绝对路径，老板才知道文件在哪");
+  assert.match(lastToolReplies(model), /工作目录已锁定/, "部署结果必须告诉模型后续命令默认目录");
 });
 
 test("MCP 清单跟着宿主重谈：换服务器才换工具，描述改了不重搭端口面", async () => {

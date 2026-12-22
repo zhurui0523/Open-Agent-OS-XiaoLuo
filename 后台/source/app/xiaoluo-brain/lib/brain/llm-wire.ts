@@ -16,11 +16,14 @@ import type { ChatMessage } from "./types";
 import { BrainLLMError, type ToolCall } from "./types";
 
 /** 线格式消息（与 app/lib/brain-llm-gateway.ts 的 ChatWireMessage 同形） */
+export type WireContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "input_audio"; input_audio: { data: string; format: string } };
+
 export interface WireMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content:
-    | string
-    | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }>;
+  content: string | WireContentPart[];
   tool_calls?: Array<{ id: string; type: string; function: { name: string; arguments: string } }>;
   tool_call_id?: string;
   name?: string;
@@ -68,17 +71,30 @@ export function toWireMessages(messages: ChatMessage[]): WireMessage[] {
         })),
       };
     }
-    if (m.role === "user" && m.images?.length) {
-      return {
-        role: m.role,
-        content: [
-          { type: "text" as const, text: m.content },
-          ...m.images.map((im) => ({ type: "image_url" as const, image_url: { url: im.dataUrl } })),
-        ],
-      };
+    if (m.role === "user" && (m.images?.length || m.audio?.length)) {
+      const parts: WireContentPart[] = [{ type: "text", text: m.content }];
+      for (const im of m.images ?? []) {
+        parts.push({ type: "image_url", image_url: { url: im.dataUrl } });
+      }
+      for (const clip of m.audio ?? []) {
+        parts.push({ type: "input_audio", input_audio: audioToInputAudio(clip) });
+      }
+      return { role: m.role, content: parts };
     }
     return { role: m.role, content: m.content };
   });
+}
+
+/** data URL / 裸 base64 + mimeType → OpenAI input_audio 的 { data, format } */
+function audioToInputAudio(clip: { mimeType: string; dataUrl: string }): { data: string; format: string } {
+  const raw = String(clip.dataUrl ?? "");
+  const match = /^data:([^;,]+)?(?:;[^,]*)?,([\s\S]*)$/.exec(raw);
+  const mime = String(clip.mimeType || match?.[1] || "audio/wav").toLowerCase();
+  const data = match ? match[2] : raw;
+  let format = mime.split("/")[1]?.split(";")[0] || "wav";
+  if (format === "mpeg" || format === "mp3") format = "mp3";
+  else if (format === "x-wav" || format === "wave") format = "wav";
+  return { data, format };
 }
 
 /** 上游 chat/completions 响应里我们关心的那几项（非流式整包） */

@@ -7,12 +7,21 @@ import {
   normalizeModelInputConstraints,
   validateModelInputAssets,
 } from "../app/lib/model-input-constraints.ts";
+import { openAIChatContent } from "../app/lib/kernel-executors.ts";
 import { resolveProfessionalGeneratorRules } from "../app/lib/professional-generator-rules.ts";
 
 const root = new URL("../", import.meta.url);
 
 async function source(path) {
   return readFile(new URL(path, root), "utf8");
+}
+
+async function executorSource() {
+  return (
+    (await source("app/lib/kernel-executors.ts")) +
+    "\n" +
+    (await source("app/lib/kernel-model-payloads.ts"))
+  );
 }
 
 test("model input defaults distinguish multimodal video protocols", () => {
@@ -348,7 +357,7 @@ test("settings, canvas and runtime share the same input constraint contract", as
       source("app/components/canvas-view.tsx"),
       source("app/lib/node-ports.ts"),
       source("app/lib/kernel-worker.ts"),
-      source("app/lib/kernel-executors.ts"),
+      executorSource(),
       source("app/globals.css"),
     ]);
 
@@ -380,7 +389,7 @@ test("settings, canvas and runtime share the same input constraint contract", as
 
 test("remote model inputs never submit authenticated in-app asset URLs", async () => {
   const [executors, assets, router] = await Promise.all([
-    source("app/lib/kernel-executors.ts"),
+    executorSource(),
     source("app/lib/asset-kernel.ts"),
     source("app/lib/model-runtime-router.ts"),
   ]);
@@ -400,7 +409,7 @@ test("remote model inputs never submit authenticated in-app asset URLs", async (
 
 test("oversized local assets are refused before the request leaves the server", async () => {
   const [executors, assetKernel] = await Promise.all([
-    source("app/lib/kernel-executors.ts"),
+    executorSource(),
     source("app/lib/asset-kernel.ts"),
   ]);
 
@@ -423,7 +432,7 @@ test("oversized local assets are refused before the request leaves the server", 
 });
 
 test("Gemini requests carry the gateway key without losing the streaming path", async () => {
-  const executors = await source("app/lib/kernel-executors.ts");
+  const executors = await executorSource();
 
   assert.match(
     executors,
@@ -449,7 +458,7 @@ test("local asset refusals do not open the model circuit breaker", async () => {
 });
 
 test("a 2xx response that is not JSON fails loudly instead of faking success", async () => {
-  const executors = await source("app/lib/kernel-executors.ts");
+  const executors = await executorSource();
 
   // 以前 readResponseJsonLimited 的解析失败被 .catch(() => null) 吃掉，
   // 2xx + null 一路标成功，界面只剩「执行器已返回结构化结果」
@@ -467,7 +476,7 @@ test("a 2xx response that is not JSON fails loudly instead of faking success", a
 
 test("Wan 3.0 Prime is wired through the RunningHub video path", async () => {
   const [executors, adapters, protocols] = await Promise.all([
-    source("app/lib/kernel-executors.ts"),
+    executorSource(),
     source("app/lib/model-adapters.ts"),
     source("app/lib/model-protocol-options.ts"),
   ]);
@@ -502,7 +511,7 @@ test("Wan 3.0 Prime is wired through the RunningHub video path", async () => {
 
 test("a gemini connection pointing at a non-Gemini path fails with the reason", async () => {
   const [executors, router] = await Promise.all([
-    source("app/lib/kernel-executors.ts"),
+    executorSource(),
     source("app/lib/model-runtime-router.ts"),
   ]);
 
@@ -517,4 +526,82 @@ test("a gemini connection pointing at a non-Gemini path fails with the reason", 
   assert.doesNotMatch(executors, /当前是 \$\{url\}/);
   // 这类配置错误同样不该拉黑模型连接
   assert.match(router, /info\.code\.startsWith\("MODEL_ENDPOINT_"\)/);
+});
+
+test("声明即送：登记视频上限 ≥1 时 OpenAI Chat 按 video_url 提交视频", () => {
+  const videoInput = {
+    nodeId: "v1",
+    kind: "video",
+    output: { assetUrl: "https://oss.example.com/clip.mp4?Signature=x" },
+  };
+  const imageInput = {
+    nodeId: "i1",
+    kind: "image",
+    output: { assetUrl: "https://oss.example.com/ref.png" },
+  };
+
+  const content = openAIChatContent("拉片", [videoInput, imageInput], true);
+  assert.deepEqual(content, [
+    { type: "text", text: "拉片" },
+    {
+      type: "video_url",
+      video_url: { url: "https://oss.example.com/clip.mp4?Signature=x" },
+    },
+    {
+      type: "image_url",
+      image_url: { url: "https://oss.example.com/ref.png" },
+    },
+  ]);
+
+  // 只有视频、没有图片时也要送出，不能因「没有图片」退回纯文本
+  const videoOnly = openAIChatContent("拉片", [videoInput], true);
+  assert.equal(videoOnly[1].type, "video_url");
+});
+
+test("未登记视频上限时拒绝提交，并把设置旋钮与 Gemini 出路写明", () => {
+  const videoInput = {
+    nodeId: "v1",
+    kind: "video",
+    output: { assetUrl: "https://oss.example.com/clip.mp4" },
+  };
+
+  assert.throws(
+    () => openAIChatContent("拉片", [videoInput], false),
+    (error) => {
+      assert.equal(error.code, "MODEL_INPUT_FORMAT_UNSUPPORTED");
+      assert.match(error.message, /视频上限是 0/);
+      assert.match(error.message, /输入素材能力/);
+      assert.match(error.message, /video_url/);
+      assert.match(error.message, /Gemini/);
+      return true;
+    },
+  );
+
+  // 音频通道未接，拒绝时指向 Gemini，而不是谎称协议支持
+  const audioInput = {
+    nodeId: "a1",
+    kind: "audio",
+    output: { assetUrl: "https://oss.example.com/voice.mp3" },
+  };
+  assert.throws(
+    () => openAIChatContent("听写", [audioInput], true),
+    (error) => {
+      assert.equal(error.code, "MODEL_INPUT_FORMAT_UNSUPPORTED");
+      assert.match(error.message, /input_audio 通道未接/);
+      assert.match(error.message, /Gemini/);
+      return true;
+    },
+  );
+});
+
+test("执行器两处 chat 调用点都按登记约束放行视频", async () => {
+  const executors = await executorSource();
+  const payloads = await source("app/lib/kernel-model-payloads.ts");
+
+  assert.equal(
+    executors.match(/inputConstraints\.maxByType\.video > 0/g)?.length,
+    2,
+  );
+  // Responses 与 RunningHub 图编辑的协议形状没有视频位，保持仅图片
+  assert.match(executors + "\n" + payloads, /的协议形状没有视频输入位/);
 });

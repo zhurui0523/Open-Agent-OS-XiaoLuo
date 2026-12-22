@@ -94,29 +94,38 @@ export function validateExternalEndpoint(raw: string) {
   }
   const host = url.hostname.toLowerCase();
   const normalizedHost = host.replace(/^\[|\]$/g, "");
+  const isLoopbackHost = ["localhost", "127.0.0.1", "::1"].includes(normalizedHost);
+  // 本地优先模式：显式开启 ALLOW_INSECURE_LOCAL_REMOTE_API 时，仅放行回环地址的 HTTP 端点（本地模型）；
+  // 公网仍强制 HTTPS，私网/链路本地/元数据地址仍拒绝。
   const isLocalDev =
-    process.env.NODE_ENV !== "production" &&
+    (process.env.NODE_ENV !== "production" ||
+      process.env.ALLOW_INSECURE_LOCAL_REMOTE_API === "true") &&
     url.protocol === "http:" &&
-    ["localhost", "127.0.0.1"].includes(host);
+    isLoopbackHost;
   if (url.protocol !== "https:" && !isLocalDev) {
     throw new Error("生产环境只允许 HTTPS 端点");
   }
+  if (url.username || url.password) {
+    throw new Error("端点地址不允许包含凭据");
+  }
   if (
-    url.username ||
-    url.password ||
-    normalizedHost === "localhost" ||
-    normalizedHost.endsWith(".localhost") ||
-    normalizedHost.endsWith(".local") ||
-    normalizedHost.endsWith(".internal") ||
-    normalizedHost.endsWith(".home.arpa") ||
-    normalizedHost === "metadata.google.internal" ||
-    normalizedHost === "metadata.azure.internal" ||
-    isNonPublicIpv4(normalizedHost) ||
-    isNonPublicIpv6(normalizedHost)
+    !isLocalDev &&
+    (
+      normalizedHost === "localhost" ||
+      normalizedHost.endsWith(".localhost") ||
+      normalizedHost.endsWith(".local") ||
+      normalizedHost.endsWith(".internal") ||
+      normalizedHost.endsWith(".home.arpa") ||
+      normalizedHost === "metadata.google.internal" ||
+      normalizedHost === "metadata.azure.internal" ||
+      isNonPublicIpv4(normalizedHost) ||
+      isNonPublicIpv6(normalizedHost)
+    )
   ) {
     throw new Error("不允许访问回环、链路本地或私有网络地址");
   }
   if (
+    !isLocalDev &&
     process.env.NODE_ENV === "production" &&
     !allowedProductionPorts().has(Number(url.port || 443))
   ) {

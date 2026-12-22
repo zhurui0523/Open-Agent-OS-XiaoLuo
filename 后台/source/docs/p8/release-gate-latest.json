@@ -1,0 +1,87 @@
+{
+  "stage": "P8.6",
+  "generatedAt": "2026-11-18T18:10:19.006Z",
+  "baseUrl": "http://127.0.0.1:3000",
+  "summary": {
+    "passed": true,
+    "checks": 8,
+    "failed": 0,
+    "releaseReady": true,
+    "uncommittedFiles": 129
+  },
+  "checks": [
+    {
+      "id": "GATE-01",
+      "name": "A01–A17 验收 17/17",
+      "passed": true,
+      "evidence": "17/17"
+    },
+    {
+      "id": "GATE-02",
+      "name": "安全审计 12/12",
+      "passed": true,
+      "evidence": "12/12"
+    },
+    {
+      "id": "GATE-03",
+      "name": "性能与可靠性通过",
+      "passed": true,
+      "evidence": "failures=0"
+    },
+    {
+      "id": "GATE-04",
+      "name": "备份恢复 6/6 表一致",
+      "passed": true,
+      "evidence": "6/6"
+    },
+    {
+      "id": "GATE-05",
+      "name": "发布文档齐全",
+      "passed": true,
+      "evidence": "4/4"
+    },
+    {
+      "id": "GATE-06",
+      "name": "全量门禁通过",
+      "passed": true,
+      "evidence": "gate-20261119.log"
+    },
+    {
+      "id": "GATE-07",
+      "name": "内核鉴权边界 401",
+      "passed": true,
+      "evidence": "HTTP 401"
+    },
+    {
+      "id": "GATE-08",
+      "name": "协议目录 10 类",
+      "passed": true,
+      "evidence": "HTTP 200, count=10"
+    }
+  ],
+  "docs": [
+    {
+      "name": "V1.0-用户手册.md",
+      "exists": true
+    },
+    {
+      "name": "V1.0-运维手册.md",
+      "exists": true
+    },
+    {
+      "name": "V1.0-演示脚本.md",
+      "exists": true
+    },
+    {
+      "name": "V1.0-发布说明.md",
+      "exists": true
+    }
+  ],
+  "evidence": {
+    "acceptance": "docs/p8/acceptance-latest.json",
+    "security": "docs/p8/security-latest.json",
+    "performance": "docs/p8/performance-latest.json",
+    "backup": "docs/p8/backup-latest.json",
+    "gate": "gate-20261119.log"
+  }
+}

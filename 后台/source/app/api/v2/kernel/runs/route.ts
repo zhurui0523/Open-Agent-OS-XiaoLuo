@@ -11,6 +11,7 @@ import {
 import { requireUser } from "../../../../lib/auth";
 import { requireCanvasAccess } from "../../../../lib/authorization";
 import { readKernelRun } from "../../../../lib/kernel-worker";
+import { computeRollbackNodeIds } from "../../../../lib/kernel-rollback";
 import { mysqlNow } from "../../../../lib/mysql";
 import {
   compileWorkflow,
@@ -24,6 +25,7 @@ import {
 } from "../../../../lib/node-ports";
 import { hasSelectedSkillCapability } from "../../../../lib/runtime-capability";
 import { packageAvailableToUser } from "../../../../lib/package-availability";
+import { normalizeWishSpec } from "../../../../lib/intent-analysis";
 
 function errorResponse(error: unknown, status = 400) {
   if (error instanceof Response) return error;
@@ -86,10 +88,13 @@ export async function POST(request: Request) {
       nodes?: CanvasNode[];
       edges?: CanvasEdge[];
       idempotencyKey?: string;
+      /** 愿望单：交付物 / 约束 / 验收标准，随 run 保存供 Result Evaluator 逐条判定 */
+      wish?: unknown;
     };
     if (!payload.canvasId) {
       return errorResponse(new Error("canvasId 必填"));
     }
+    const wish = normalizeWishSpec(payload.wish, "");
     const access = await requireCanvasAccess(user.id, payload.canvasId, "edit");
     const idempotencyKey = (
       request.headers.get("idempotency-key") ??
@@ -117,6 +122,28 @@ export async function POST(request: Request) {
       if (cardinality) throw new Error(`连线 ${edge.id}：${cardinality}`);
     }
     const db = await getDb();
+    const maxConcurrentRuns = Math.max(
+      1,
+      Number(process.env.KERNEL_MAX_CONCURRENT_RUNS ?? 4) || 4,
+    );
+    const activeRuns = await db
+      .select({ id: kernelRuns.id })
+      .from(kernelRuns)
+      .where(
+        and(
+          eq(kernelRuns.workspaceId, access.workspaceId),
+          inArray(kernelRuns.status, ["queued", "running", "waiting", "paused"]),
+        ),
+      );
+    if (activeRuns.length >= maxConcurrentRuns) {
+      return Response.json(
+        {
+          error: `当前工作区已有 ${activeRuns.length} 个运行中的任务，超过并发上限 ${maxConcurrentRuns}`,
+          code: "KERNEL_CONCURRENCY_LIMIT",
+        },
+        { status: 429 },
+      );
+    }
     const capabilityIds = [
       ...new Set(
         graph.nodes
@@ -181,11 +208,11 @@ export async function POST(request: Request) {
           if (
             !row ||
             !row.packageEnabled ||
-            row.packageType !== "skill" ||
-            row.capability.contributionType !== "skill"
+            !["skill", "agent"].includes(row.packageType) ||
+            !["skill", "agent"].includes(row.capability.contributionType)
           ) {
             throw new Error(
-              `执行节点“${node.title}”选择的 Skill 未安装或已停用`,
+              `执行节点“${node.title}”选择的 Skill/Agent 未安装或已停用`,
             );
           }
         }
@@ -264,7 +291,9 @@ export async function POST(request: Request) {
       idempotencyKey,
       status: "queued",
       desiredStatus: "running",
-      graphJson: JSON.stringify(runtimeGraph),
+      graphJson: JSON.stringify(
+        wish ? { ...runtimeGraph, wish } : runtimeGraph,
+      ),
       createdAt: now,
       updatedAt: now,
     });
@@ -367,10 +396,18 @@ export async function PATCH(request: Request) {
     const user = await requireUser(request);
     const payload = (await request.json()) as {
       runId?: string;
-      action?: "pause" | "resume" | "cancel" | "retry";
+      action?: "pause" | "resume" | "cancel" | "retry" | "rollback";
+      nodeId?: string;
     };
     if (!payload.runId || !payload.action) {
       return errorResponse(new Error("runId 和 action 无效"));
+    }
+    if (
+      !["pause", "resume", "cancel", "retry", "rollback"].includes(
+        payload.action,
+      )
+    ) {
+      return errorResponse(new Error("不支持的运行操作"));
     }
     const db = await getDb();
     const [run] = await db
@@ -386,6 +423,79 @@ export async function PATCH(request: Request) {
     if (!run) return errorResponse(new Error("运行记录不存在"), 404);
 
     const now = mysqlNow();
+    // 人工回滚：选定节点及所有下游节点重置为待执行，保留上游已完成结果，重新排队运行
+    if (payload.action === "rollback") {
+      const targetNodeId = payload.nodeId?.trim();
+      if (!targetNodeId) {
+        return errorResponse(new Error("rollback 需要指定 nodeId"));
+      }
+      const tasks = await db
+        .select({
+          nodeId: kernelTasks.nodeId,
+          dependenciesJson: kernelTasks.dependenciesJson,
+        })
+        .from(kernelTasks)
+        .where(eq(kernelTasks.runId, run.id));
+      const rolledBackNodeIds = computeRollbackNodeIds(tasks, targetNodeId);
+      if (!rolledBackNodeIds.length) {
+        return errorResponse(new Error("目标节点不存在"), 404);
+      }
+      await db
+        .update(kernelTasks)
+        .set({
+          status: "queued",
+          outputJson: null,
+          error: null,
+          attempt: 0,
+          startedAt: null,
+          completedAt: null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(kernelTasks.runId, run.id),
+            inArray(kernelTasks.nodeId, rolledBackNodeIds),
+          ),
+        );
+      await db
+        .update(kernelRuns)
+        .set({
+          status: "queued",
+          desiredStatus: "running",
+          error: null,
+          completedAt: null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          updatedAt: now,
+        })
+        .where(eq(kernelRuns.id, run.id));
+      await Promise.all([
+        db.insert(registryEvents).values({
+          id: crypto.randomUUID(),
+          workspaceId: run.workspaceId,
+          actorUserId: user.id,
+          eventType: "kernel.run.rollback",
+          entityId: run.id,
+          detailJson: JSON.stringify({ nodeId: targetNodeId, rolledBackNodeIds }),
+        }),
+        db.insert(runEvents).values({
+          id: `event_${crypto.randomUUID()}`,
+          runId: run.id,
+          eventType: "run.rollback",
+          nodeId: targetNodeId,
+          payloadJson: JSON.stringify({ rolledBackNodeIds }),
+          createdAt: now,
+        }),
+      ]);
+      return Response.json({
+        runId: run.id,
+        status: "queued",
+        desiredStatus: "running",
+        rolledBackNodeIds,
+      });
+    }
     if (payload.action === "retry") {
       await db
         .update(kernelTasks)

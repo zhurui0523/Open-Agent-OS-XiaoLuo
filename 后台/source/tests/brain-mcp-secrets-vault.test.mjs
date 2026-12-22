@@ -97,9 +97,13 @@ test("面板接线：设置面板有「MCP 凭据」读写/迁移入口", async 
   assert.match(panel, /secrets\/list/);
   assert.match(panel, /secrets\/set/);
   assert.match(panel, /secrets\/migrate/);
+  // 凭据只在「设置 → 凭据」出现，Agent 配置页不再重复挂同一面板
+  assert.doesNotMatch(panel, /<McpSecretsPanel \/>/);
   const settings = await fs.readFile(new URL("../app/components/settings-center.tsx", import.meta.url), "utf8");
-  assert.match(settings, /tab === "secrets" && <McpSecretsPanel/);
-  assert.match(settings, /<span>凭据<\/span>/);
+  assert.match(settings, /\{tab === "agent-ops" && \(/);
+  assert.match(settings, /tab === "agent-ops" \? "active"/);
+  assert.match(settings, /<span>Agent 与权限<\/span>/);
+  assert.match(settings, /<McpSecretsPanel \/>/);
   const runtime = await fs.readFile(new URL("../../../客户端/source/desktop/mcp-runtime.mjs", import.meta.url), "utf8");
   assert.match(runtime, /secrets\/list/);
   assert.match(runtime, /secrets\/set/);

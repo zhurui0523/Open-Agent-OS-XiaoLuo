@@ -22,7 +22,15 @@ import {
 } from "../../../../lib/brain-command-gate";
 
 function gateDenied(g: CommandGateDenial) {
-  return Response.json({ error: g.error, code: g.code, reasons: g.reasons }, { status: g.status });
+  return Response.json(
+    {
+      error: g.error,
+      code: g.code,
+      reasons: g.reasons,
+      ...(g.matchedRules?.length ? { matchedRules: g.matchedRules } : {}),
+    },
+    { status: g.status },
+  );
 }
 
 export async function POST(request: Request) {
@@ -32,6 +40,7 @@ export async function POST(request: Request) {
       command?: string;
       timeoutMs?: number;
       approved?: boolean;
+      remember?: boolean;
       cwd?: string;
       interactive?: boolean;
       ttlMs?: number;
@@ -41,6 +50,7 @@ export async function POST(request: Request) {
       close?: boolean;
     };
     const approved = body.approved === true;
+    const remember = body.remember === true;
     const cwd = body.cwd?.trim() || undefined;
 
     // 会话续写：input 也要过命令闸门，否则「把 rm -rf 敲进 shell 会话」就绕过了整道门
@@ -77,6 +87,7 @@ export async function POST(request: Request) {
         userId: user.id,
         command,
         approved,
+        remember,
         cwd,
         ttlMs: typeof body.ttlMs === "number" ? body.ttlMs : undefined,
       });
@@ -88,6 +99,7 @@ export async function POST(request: Request) {
       userId: user.id,
       command,
       approved,
+      remember,
       cwd,
       timeoutMs: typeof body.timeoutMs === "number" ? body.timeoutMs : undefined,
     });

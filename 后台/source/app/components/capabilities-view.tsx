@@ -4,12 +4,14 @@ import {
   Activity,
   Braces,
   Check,
+  ChevronRight,
   CircleAlert,
   Code2,
   Cpu,
   Download,
   FileArchive,
   FileJson,
+  FileText,
   Github,
   LoaderCircle,
   PackagePlus,
@@ -20,6 +22,7 @@ import {
   RefreshCw,
   Server,
   ShieldCheck,
+  SlidersHorizontal,
   SquarePen,
   Trash2,
   Upload,
@@ -33,6 +36,8 @@ import {
   setPluginPanelsPinned,
 } from "../lib/dock-panel-registry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense } from "react";
+import { createPortal } from "react-dom";
 import type { IntentOSController } from "../hooks/use-intent-os";
 import type {
   AccountUser,
@@ -53,151 +58,26 @@ import {
   normalizeMediaPluginTypes,
 } from "../lib/media-plugin";
 import { useAppDialog } from "./app-dialog";
+import { AppCenterPanel } from "./app-center-panel";
+import { HubAvail, HubSpecs, HubStatusBox } from "./hub-card-parts";
+
+import { EcosystemView } from "./ecosystem-view";
 import { SchemaOptionBuilder } from "./schema-option-builder";
+import { openLocalFolder } from "../lib/desktop-save";
 
-const packageTypeLabel = {
-  skill: "SKILL",
-  agent: "Agent",
-  workflow: "Workflow",
-  plugin: "插件",
-  "model-provider": "模型 Provider",
-  adapter: "Adapter",
-};
-
-const runtimeMeta = {
-  declarative: { label: "声明式", icon: Braces },
-  "sandbox-ui": { label: "iframe 沙盒", icon: PanelsTopLeft },
-  "remote-api": { label: "远程 API", icon: Server },
-  "isolated-worker": { label: "隔离 Worker", icon: Cpu },
-};
-
-const accessScopeLabel = {
-  personal: "私有",
-  workspace: "企业共享",
-  marketplace: "共享",
-};
-
-const skillTypeLabel: Record<NodeKind, string> = {
-  text: "文本",
-  image: "图片",
-  video: "视频",
-  audio: "音频",
-  document: "文档",
-};
-
-const skillTypeOrder: NodeKind[] = [
-  "text",
-  "image",
-  "video",
-  "audio",
-  "document",
-];
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isNodeKind(value: unknown): value is NodeKind {
-  return skillTypeOrder.includes(value as NodeKind);
-}
-
-// 物种合一：SKILL.md 双通道文件操作模块级入口（组件与 SkillBuilderDialog 共用）
-async function skillFileAction(
-  action: "read" | "write" | "delete",
-  path: string,
-  content?: string,
-): Promise<{ ok: boolean; error?: string; content?: string }> {
-  const bridge = (
-    window as unknown as {
-      xiaoluoDesktop?: {
-        fsAction?: (payload: unknown) => Promise<{ error?: string; content?: string }>;
-      };
-    }
-  ).xiaoluoDesktop;
-  if (bridge && typeof bridge.fsAction === "function") {
-    const res = await bridge.fsAction({ action, path, content, mode: "default" });
-    if (res.error) return { ok: false, error: res.error };
-    return { ok: true, content: res.content };
-  }
-  try {
-    const resp = await fetch("/api/v2/brain/fs", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action, path, content, mode: "default" }),
-    });
-    const data = (await resp.json().catch(() => ({}))) as {
-      error?: string;
-      content?: string;
-    };
-    if (!resp.ok) return { ok: false, error: data.error ?? "文件操作失败" };
-    return { ok: true, content: data.content };
-  } catch (reason) {
-    return { ok: false, error: reason instanceof Error ? reason.message : "文件操作失败" };
-  }
-}
-
-/** SKILL.md 序列化（frontmatter + 正文）：文件与注册表投影共用同一契约 */
-function skillMarkdownOf(
-  name: string,
-  description: string,
-  modality: string,
-  body: string,
-) {
-  return (
-    "---\nname: " +
-    name +
-    "\ndescription: " +
-    description.replace(/\r?\n/g, " ").slice(0, 200) +
-    "\nmodality: " +
-    (modality || "text") +
-    "\n---\n\n" +
-    body.trim() +
-    "\n"
-  );
-}
-
-function getSkillTypeLabels(
-  item: InstalledPackage | MarketplacePackage,
-  capabilities: Capability[],
-) {
-  const modalities = new Set<NodeKind>();
-  const contributes = isRecord(item.manifest?.contributes)
-    ? item.manifest.contributes
-    : null;
-  const skills = contributes && Array.isArray(contributes.skills)
-    ? contributes.skills
-    : [];
-
-  skills.forEach((skill) => {
-    if (isRecord(skill) && isNodeKind(skill.modality)) {
-      modalities.add(skill.modality);
-    }
-  });
-
-  capabilities.forEach((capability) => {
-    if (
-      capability.packageId === item.id &&
-      capability.contributionType === "skill" &&
-      isNodeKind(capability.modality)
-    ) {
-      modalities.add(capability.modality);
-    }
-  });
-
-  if ("nodeContributions" in item) {
-    item.nodeContributions?.forEach((contribution) => {
-      if (isNodeKind(contribution.modality)) {
-        modalities.add(contribution.modality);
-      }
-    });
-  }
-
-  const labels = skillTypeOrder
-    .filter((modality) => modalities.has(modality))
-    .map((modality) => skillTypeLabel[modality]);
-
-  return labels.length ? labels : ["未标注类型"];
-}
+import { MarketplacePanel } from "./marketplace-panel";
+import {
+  getSkillTypeLabels,
+  isNewerVersion,
+  isNodeKind,
+  isRecord,
+  packageTypeLabel,
+  runtimeMeta,
+  skillFileAction,
+  skillMarkdownOf,
+  skillTypeLabel,
+  skillTypeOrder,
+} from "./capability-shared";
 
 const starterManifest = `{
   "schemaVersion": "2.0",
@@ -228,9 +108,24 @@ const starterManifest = `{
 interface CapabilitiesViewProps {
   os: IntentOSController;
   user: AccountUser;
+  initialCategory?: "skill" | "plugin" | "workflow";
+  /** 来源页签初值：从旧「集市」入口进来时直接落「发现」 */
+  initialSource?: "installed" | "private" | "shared" | "discover";
+  pluginOnly?: boolean;
+  /** 内置应用（原型 / 导图）在插件台运行 */
+  onRunBuiltinApp?: (tabId: string, appName: string) => void;
 }
 
-export function CapabilitiesView({ os, user }: CapabilitiesViewProps) {
+export function CapabilitiesView({
+  os,
+  user,
+  initialCategory = "skill",
+  initialSource = "installed",
+  pluginOnly = false,
+  onRunBuiltinApp,
+}: CapabilitiesViewProps) {
+  const isWorkflowView = initialCategory === "workflow";
+  const isPluginView = pluginOnly;
   const dialog = useAppDialog();
   const [packageDialog, setPackageDialog] = useState<
     InstalledPackage | "new" | null
@@ -256,6 +151,14 @@ export function CapabilitiesView({ os, user }: CapabilitiesViewProps) {
     "loading" | "ready" | "error"
   >("loading");
   const [marketplaceError, setMarketplaceError] = useState("");
+  const [appTab, setAppTab] = useState<"installed" | "native" | "marketplace">(
+    initialSource === "shared" || initialSource === "discover"
+      ? "marketplace"
+      : "installed",
+  );
+  const [appRuntimeApps, setAppRuntimeApps] = useState<
+    Array<{ name: string; packageId?: string }>
+  >([]);
 
   const refreshMarketplace = useCallback(async () => {
     if (!os.workspaceId) return;
@@ -303,7 +206,12 @@ export function CapabilitiesView({ os, user }: CapabilitiesViewProps) {
     const timer = window.setTimeout(() => {
       void refreshMarketplace();
     }, 0);
-    return () => window.clearTimeout(timer);
+    const onRegistryChanged = () => void refreshMarketplace();
+    window.addEventListener("xiaoluo:registry-changed", onRegistryChanged);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("xiaoluo:registry-changed", onRegistryChanged);
+    };
   }, [refreshMarketplace]);
 
   useEffect(() => {
@@ -320,33 +228,35 @@ export function CapabilitiesView({ os, user }: CapabilitiesViewProps) {
   }
 
   return (
-    <section className="content-view capability-view" aria-label="能力中心">
+    <section
+      className={`content-view ${
+        isWorkflowView
+          ? "workflow-view"
+          : isPluginView
+            ? "plugin-view"
+            : "capability-view"
+      }`}
+      aria-label={isWorkflowView ? "工作流" : isPluginView ? "应用" : "技能"}
+    >
       <header className="content-header extension-header">
         <div>
-          <span className="eyebrow">CAPABILITY CENTER · CONTRACT V2</span>
-          <h1>能力中心</h1>
-          <p>Skill、插件与 Workflow 分层管理；Agent 只服务于 Intent 对话与规划。</p>
-        </div>
-        <div className="header-button-group">
-          <button
-            type="button"
-            className="secondary-button"
-            title="创建私有或共享 Skill"
-            onClick={() => {
-              setSkillDialogTargetPackageId(null);
-              setSkillDialog("new");
-            }}
-          >
-            <Code2 size={16} /> 创建 Skill
-          </button>
-          <button
-            type="button"
-            className="primary-button"
-            title="导入 Skill Markdown 或 Package"
-            onClick={() => setPackageDialog("new")}
-          >
-            <PackagePlus size={16} /> 导入 Package
-          </button>
+          <span className="eyebrow">
+            {isWorkflowView
+              ? "WORKFLOW CENTER · REUSABLE CANVAS"
+              : isPluginView
+                ? "APPLICATION CENTER · PLUGINS"
+                : "SKILL CENTER · CONTRACT V2"}
+          </span>
+          <h1>
+            {isWorkflowView ? "工作流" : isPluginView ? "应用" : "技能"}
+          </h1>
+          <p>
+            {isWorkflowView
+              ? "画布工作流：把可复用的画布编排安装到项目，生成独立画布继续编辑与运行。"
+              : isPluginView
+                ? "插件独立管理：安装、启用、权限与固定到插件台，不再混在 Skill 中心。"
+                : "Skill 是可复用的能力资产：在这里浏览、安装和管理；创建或导入请直接在对话中描述需求或上传文件。"}
+          </p>
         </div>
       </header>
 
@@ -360,35 +270,145 @@ export function CapabilitiesView({ os, user }: CapabilitiesViewProps) {
         </div>
       )}
 
-      <MarketplacePanel
-        os={os}
-        dialog={dialog}
-        isSystemAdmin={user.platformRole === "system_admin"}
-        userId={user.id}
-        workflows={workflows}
-        marketplacePackages={marketplacePackages}
-        status={marketplaceStatus}
-        error={marketplaceError}
-        onRefresh={refreshCapabilities}
-        onEditPackage={(item) => setPackageDialog(item)}
-        onEditSkill={(item) => {
-          const capability = os.capabilities.find(
-            (candidate) => candidate.packageId === item.id,
-          );
-          if (capability) {
-            setSkillDialogTargetPackageId(
-              item.availabilitySource === "added" &&
-                user.platformRole === "system_admin"
-                ? item.id
-                : null,
+      {isPluginView ? (
+        <>
+          <div className="marketplace-source-tabs" role="tablist" aria-label="应用分类">
+            {(
+              [
+                ["installed", "已安装"],
+                ["native", "原生"],
+                ["marketplace", "应用商城"],
+              ] as const
+            ).map(([tab, label]) => (
+              <button
+                key={tab}
+                type="button"
+                role="tab"
+                aria-selected={appTab === tab}
+                className={appTab === tab ? "is-active" : ""}
+                onClick={() => setAppTab(tab)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {appTab === "marketplace" ? (
+            <MarketplacePanel
+              key="apps-marketplace"
+              os={os}
+              dialog={dialog}
+              isSystemAdmin={user.platformRole === "system_admin"}
+              userId={user.id}
+              workflows={workflows}
+              marketplacePackages={marketplacePackages}
+              status={marketplaceStatus}
+              error={marketplaceError}
+              initialCategory="plugin"
+              initialSource="shared"
+              hideTabs
+              onRefresh={refreshCapabilities}
+              onEditPackage={(item) => setPackageDialog(item)}
+              onEditSkill={(item) => {
+                const capability = os.capabilities.find(
+                  (candidate) => candidate.packageId === item.id,
+                );
+                if (capability) {
+                  setSkillDialogTargetPackageId(
+                    item.availabilitySource === "added" &&
+                      user.platformRole === "system_admin"
+                      ? item.id
+                      : null,
+                  );
+                  setSkillDialog(capability);
+                  return;
+                }
+                showNotice("该 Skill 尚未生成可编辑的能力契约。", "error");
+              }}
+              onNotice={showNotice}
+            />
+          ) : (
+            <AppCenterPanel
+              key={appTab}
+              workspaceId={os.workspaceId}
+              onRunBuiltinApp={onRunBuiltinApp}
+              filterSource={appTab === "native" ? "builtin" : "all"}
+              onAppsResolved={setAppRuntimeApps}
+              extraCards={
+                appTab === "installed" ? (
+                  <div className="inline-plugin-cards">
+                    <MarketplacePanel
+                      key="apps-installed-plugins"
+                      os={os}
+                      dialog={dialog}
+                      isSystemAdmin={user.platformRole === "system_admin"}
+                      userId={user.id}
+                      workflows={workflows}
+                      marketplacePackages={marketplacePackages}
+                      status={marketplaceStatus}
+                      error={marketplaceError}
+                      initialCategory="plugin"
+                      initialSource="installed"
+                      hideTabs
+                      excludeNames={appRuntimeApps.map((app) => app.name)}
+                      onRefresh={refreshCapabilities}
+                      onEditPackage={(item) => setPackageDialog(item)}
+                      onEditSkill={(item) => {
+                        const capability = os.capabilities.find(
+                          (candidate) => candidate.packageId === item.id,
+                        );
+                        if (capability) {
+                          setSkillDialogTargetPackageId(
+                            item.availabilitySource === "added" &&
+                              user.platformRole === "system_admin"
+                              ? item.id
+                              : null,
+                          );
+                          setSkillDialog(capability);
+                          return;
+                        }
+                        showNotice("该 Skill 尚未生成可编辑的能力契约。", "error");
+                      }}
+                      onNotice={showNotice}
+                    />
+                  </div>
+                ) : undefined
+              }
+            />
+          )}
+        </>
+      ) : (
+        <MarketplacePanel
+          os={os}
+          dialog={dialog}
+          isSystemAdmin={user.platformRole === "system_admin"}
+          userId={user.id}
+          workflows={workflows}
+          marketplacePackages={marketplacePackages}
+          status={marketplaceStatus}
+          error={marketplaceError}
+          initialCategory={initialCategory}
+          initialSource={initialSource}
+          onRefresh={refreshCapabilities}
+          onEditPackage={(item) => setPackageDialog(item)}
+          onEditSkill={(item) => {
+            const capability = os.capabilities.find(
+              (candidate) => candidate.packageId === item.id,
             );
-            setSkillDialog(capability);
-            return;
-          }
-          showNotice("该 Skill 尚未生成可编辑的能力契约。", "error");
-        }}
-        onNotice={showNotice}
-      />
+            if (capability) {
+              setSkillDialogTargetPackageId(
+                item.availabilitySource === "added" &&
+                  user.platformRole === "system_admin"
+                  ? item.id
+                  : null,
+              );
+              setSkillDialog(capability);
+              return;
+            }
+            showNotice("该 Skill 尚未生成可编辑的能力契约。", "error");
+          }}
+          onNotice={showNotice}
+        />
+      )}
       {notice && (
         <div className={`extension-toast is-${notice.tone}`} role="status">
           {notice.tone === "success" ? (
@@ -440,27 +460,30 @@ export function CapabilitiesView({ os, user }: CapabilitiesViewProps) {
           }}
         />
       )}
-      {skillDialog && (
-        <SkillBuilderDialog
-          initial={skillDialog === "new" ? undefined : skillDialog}
-          packages={os.packages}
-          onClose={() => {
-            setSkillDialog(null);
-            setSkillDialogTargetPackageId(null);
-          }}
-          onInstall={async (raw) => {
-            const result = await os.installPackage(raw, {
-              targetPackageId: skillDialogTargetPackageId ?? undefined,
-            });
-            setSkillDialog(null);
-            setSkillDialogTargetPackageId(null);
-            await refreshMarketplace();
-            showNotice(
-              `${result.package.name} 已${result.action === "installed" ? "创建" : "更新"}，节点选项与模型兼容规则已同步。`,
-            );
-          }}
-        />
-      )}
+      {skillDialog &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <SkillBuilderDialog
+            initial={skillDialog === "new" ? undefined : skillDialog}
+            packages={os.packages}
+            onClose={() => {
+              setSkillDialog(null);
+              setSkillDialogTargetPackageId(null);
+            }}
+            onInstall={async (raw) => {
+              const result = await os.installPackage(raw, {
+                targetPackageId: skillDialogTargetPackageId ?? undefined,
+              });
+              setSkillDialog(null);
+              setSkillDialogTargetPackageId(null);
+              await refreshMarketplace();
+              showNotice(
+                `${result.package.name} 已${result.action === "installed" ? "创建" : "更新"}，节点选项与模型兼容规则已同步。`,
+              );
+            }}
+          />,
+          document.body,
+        )}
       {sandbox && (
         <SandboxDialog
           title={sandbox.title}
@@ -478,1636 +501,6 @@ const mediaPluginTypeLabel: Record<MediaPluginType, string> = {
   audio: "音频",
 };
 
-function PluginCardQuickSettings({
-  item,
-  disabled,
-  onSave,
-}: {
-  item: InstalledPackage;
-  disabled: boolean;
-  onSave: (settings: {
-    accessScope?: "personal" | "marketplace";
-    assetTypes?: MediaPluginType[];
-  }) => Promise<boolean>;
-}) {
-  const [accessScope, setAccessScope] = useState<"personal" | "marketplace">(
-    item.accessScope === "marketplace" ? "marketplace" : "personal",
-  );
-  const [assetTypes, setAssetTypes] = useState<MediaPluginType[]>(() =>
-    mediaPluginTypes(item),
-  );
-  const [saving, setSaving] = useState(false);
-
-  async function changeAccessScope(nextScope: "personal" | "marketplace") {
-    if (nextScope === accessScope) return;
-    const previousScope = accessScope;
-    setAccessScope(nextScope);
-    setSaving(true);
-    const saved = await onSave({ accessScope: nextScope });
-    if (!saved) setAccessScope(previousScope);
-    setSaving(false);
-  }
-
-  async function toggleAssetType(type: MediaPluginType) {
-    const previousTypes = assetTypes;
-    const nextTypes = assetTypes.includes(type)
-      ? assetTypes.filter((value) => value !== type)
-      : MEDIA_PLUGIN_TYPES.filter(
-          (value) => value === type || assetTypes.includes(value),
-        );
-    setAssetTypes(nextTypes);
-    setSaving(true);
-    const saved = await onSave({ assetTypes: nextTypes });
-    if (!saved) setAssetTypes(previousTypes);
-    setSaving(false);
-  }
-
-  const isDisabled = disabled || saving;
-
-  return (
-    <div className="package-card-quick-settings">
-      <label className="package-card-quick-field">
-        <span>可见范围</span>
-        <select
-          value={accessScope}
-          disabled={isDisabled}
-          onChange={(event) =>
-            void changeAccessScope(
-              event.target.value as "personal" | "marketplace",
-            )
-          }
-        >
-          <option value="personal">私有</option>
-          <option value="marketplace">共享</option>
-        </select>
-      </label>
-      <div className="package-card-quick-types">
-        <span>适用类型</span>
-        <details className="package-card-quick-type-dropdown">
-          <summary aria-label="选择适用类型">
-            {assetTypes.length
-              ? assetTypes.map((type) => mediaPluginTypeLabel[type]).join("、")
-              : "未选择"}
-          </summary>
-          <div className="package-card-quick-type-options" aria-label="适用类型">
-            {MEDIA_PLUGIN_TYPES.map((type) => {
-              const selected = assetTypes.includes(type);
-              return (
-                <button
-                  key={type}
-                  type="button"
-                  className={selected ? "is-active" : ""}
-                  role="checkbox"
-                  aria-checked={selected}
-                  disabled={isDisabled}
-                  onClick={() => void toggleAssetType(type)}
-                >
-                  <span>{selected ? <Check size={11} /> : null}</span>
-                  {mediaPluginTypeLabel[type]}
-                </button>
-              );
-            })}
-          </div>
-        </details>
-      </div>
-      {saving && <LoaderCircle className="spin" size={14} aria-label="保存中" />}
-    </div>
-  );
-}
-
-/** 技能市场条目（小逻工作区 SKILL.md 流通层；与 Package 契约不同） */
-interface SkillMarketListing {
-  name: string;
-  description: string;
-  publisherId: string;
-  publisherName: string;
-  publishedAt: string;
-  localCopy: boolean;
-}
-
-function MarketplacePanel({
-  os,
-  dialog,
-  isSystemAdmin,
-  userId,
-  workflows,
-  marketplacePackages,
-  status,
-  error,
-  onRefresh,
-  onEditPackage,
-  onEditSkill,
-  onNotice,
-}: {
-  os: IntentOSController;
-  dialog: ReturnType<typeof useAppDialog>;
-  isSystemAdmin: boolean;
-  userId: string;
-  workflows: WorkflowMarketplaceItem[];
-  marketplacePackages: MarketplacePackage[];
-  status: "loading" | "ready" | "error";
-  error: string;
-  onRefresh: () => Promise<void>;
-  onEditPackage: (item: InstalledPackage) => void;
-  onEditSkill: (item: InstalledPackage) => void;
-  onNotice: (
-    text: string,
-    tone?: "success" | "error" | "info",
-  ) => void;
-}) {
-  const [category, setCategory] = useState<"skill" | "plugin" | "workflow">(
-    "skill",
-  );
-  const [source, setSource] = useState<
-    "installed" | "private" | "shared"
-  >("installed");
-  const [workspaceSkills, setWorkspaceSkills] = useState<
-    Array<{
-      name: string;
-      description: string;
-      source: string;
-      body?: string;
-      modality?: string;
-    }>
-  >([]);
-  const [workspaceScanTick, setWorkspaceScanTick] = useState(0);
-  const [editingSkill, setEditingSkill] = useState<{
-    name: string;
-    content: string;
-  } | null>(null);
-
-  // 工作区技能扫描（工作区 skills/ + 插件自带技能）：能力中心显示便于管理，对话 /名字 引用
-  useEffect(() => {
-    if (category !== "skill") return;
-    let live = true;
-    type FsEntry = { path: string; isDir?: boolean };
-    const fsAction = async (action: "list" | "read", path: string) => {
-      const bridge = (
-        window as unknown as {
-          xiaoluoDesktop?: {
-            fsAction?: (payload: unknown) => Promise<{
-              error?: string;
-              entries?: FsEntry[];
-              content?: string;
-            }>;
-          };
-        }
-      ).xiaoluoDesktop;
-      if (bridge && typeof bridge.fsAction === "function") {
-        const res = await bridge.fsAction({ action, path, mode: "default" });
-        if (res.error) throw new Error(res.error);
-        return res;
-      }
-      const resp = await fetch("/api/v2/brain/fs", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action, path, mode: "default" }),
-      });
-      const data = (await resp.json().catch(() => ({}))) as {
-        error?: string;
-        entries?: FsEntry[];
-        content?: string;
-      };
-      if (!resp.ok) throw new Error(data.error ?? "读取失败");
-      return data;
-    };
-    const readSkillFile = async (rel: string) => {
-      try {
-        const res = await fsAction("read", rel);
-        const content = res.content ?? "";
-        const matched = /description:\s*(.+)/.exec(content);
-        const modMatched = /modality:\s*(.+)/.exec(content);
-        const fmEnd = content.startsWith("---\n")
-          ? content.indexOf("\n---", 4)
-          : -1;
-        return {
-          description: matched ? matched[1].trim() : "",
-          modality: modMatched ? modMatched[1].trim() : "text",
-          body: fmEnd >= 0 ? content.slice(fmEnd + 4).trim() : content.trim(),
-        };
-      } catch {
-        return { description: "", modality: "text", body: "" };
-      }
-    };
-    void (async () => {
-      try {
-        const items: Array<{
-          name: string;
-          description: string;
-          source: string;
-          body?: string;
-          modality?: string;
-        }> = [];
-        const dirs = ((await fsAction("list", "skills")).entries ?? [])
-          .filter((entry) => entry.isDir)
-          .slice(0, 50);
-        for (const dir of dirs) {
-          const name = String(dir.path).split("/").pop() ?? "";
-          if (!name) continue;
-          const file = await readSkillFile(`skills/${name}/SKILL.md`);
-          items.push({
-            name,
-            description: file.description,
-            source: "工作区",
-            body: file.body,
-            modality: file.modality,
-          });
-        }
-        try {
-          const pluginDirs = ((await fsAction("list", "plugins")).entries ?? [])
-            .filter((entry) => entry.isDir)
-            .slice(0, 5);
-          for (const pluginDir of pluginDirs) {
-            const pluginName = String(pluginDir.path).split("/").pop() ?? "";
-            if (!pluginName) continue;
-            try {
-              const skillDirs = (
-                (await fsAction("list", `plugins/${pluginName}/skills`))
-                  .entries ?? []
-              )
-                .filter((entry) => entry.isDir)
-                .slice(0, 20);
-              for (const skillDir of skillDirs) {
-                const skillName = String(skillDir.path).split("/").pop() ?? "";
-                if (!skillName) continue;
-                const pluginFile = await readSkillFile(
-                  `plugins/${pluginName}/skills/${skillName}/SKILL.md`,
-                );
-                items.push({
-                  name: skillName,
-                  description: pluginFile.description,
-                  source: `插件 ${pluginName}`,
-                  body: pluginFile.body,
-                  modality: pluginFile.modality,
-                });
-              }
-            } catch {
-              /* 插件无 skills 目录跳过 */
-            }
-          }
-        } catch {
-          /* plugins 目录不存在跳过 */
-        }
-        // 物种合一：尚未落进工作区的包技能物化为 SKILL.md（与面板同一逻辑，画布与对话同权）
-        if (os.workspaceId) try {
-          const regResp = await fetch("/api/v2/registry?workspaceId=" + encodeURIComponent(os.workspaceId));
-          const reg = (await regResp.json().catch(() => ({}))) as {
-            packages?: Array<{ id?: string; name?: string; packageType?: string; lifecycleState?: string; description?: string; ownerScope?: string; availabilitySource?: string }>;
-            capabilities?: Array<{ packageId?: string; modality?: string; contributionType?: string; instructions?: string; enabled?: boolean }>;
-          };
-          const owned = new Set(items.map((it) => it.name));
-          for (const pkg of reg.packages ?? []) {
-            if (pkg.packageType !== "skill" || pkg.lifecycleState === "uninstalled" || !pkg.name || owned.has(pkg.name)) continue;
-            // 物化口径与"可用 Skill"页签对齐：可用包全部物化（2026-09-22 裁决：斜杠菜单全量显示）
-            const cap = (reg.capabilities ?? []).find(
-              (c) => c.packageId === pkg.id && c.contributionType === "skill" && c.enabled !== false,
-            );
-            // 正文回退链：instructions → description → 名称，保证可用技能必进菜单
-            const instructions =
-              String(cap?.instructions ?? "").trim() ||
-              String(pkg.description ?? "").trim() ||
-              pkg.name;
-            const md = skillMarkdownOf(pkg.name, String(pkg.description ?? "").trim() || pkg.name, cap?.modality || "text", instructions);
-            const wrote = await skillFileAction("write", `skills/${pkg.name}/SKILL.md`, md);
-            if (!wrote.ok) continue;
-            owned.add(pkg.name);
-            items.push({
-              name: pkg.name,
-              description: String(pkg.description ?? "").trim(),
-              source: "工作区",
-              body: instructions,
-              modality: cap?.modality || "text",
-            });
-          }
-        } catch { /* 注册表不可用时跳过物化 */ }
-        if (live) setWorkspaceSkills(items);
-        // 通知对话器面板重扫技能目录（物化结果同轮进斜杠菜单）
-        if (live) window.dispatchEvent(new CustomEvent("xiaoluo:skills-changed"));
-      } catch {
-        /* 工作区不存在按空库处理 */
-      }
-    })();
-    return () => {
-      live = false;
-    };
-  }, [category, workspaceScanTick]);
-
-  // 物种合一：工作区 SKILL.md 自动注册为注册表包（画布/设置/权限同权）；文件比注册表新时以文件为准刷新
-  const skillSyncBusy = useRef(false);
-  useEffect(() => {
-    if (category !== "skill" || !workspaceSkills.length) return;
-    if (skillSyncBusy.current) return;
-    skillSyncBusy.current = true;
-    void (async () => {
-      try {
-        const skillPackages = os.packages.filter(
-          (item) =>
-            item.packageType === "skill" && item.lifecycleState !== "uninstalled",
-        );
-        const byName = new Map(skillPackages.map((item) => [item.name, item]));
-        let changed = false;
-        for (const skill of workspaceSkills) {
-          if (skill.source !== "工作区" || !skill.body) continue;
-          const pkg = byName.get(skill.name);
-          const capability = pkg
-            ? os.capabilities.find(
-                (c) => c.packageId === pkg.id && c.contributionType === "skill",
-              )
-            : undefined;
-          const drifted =
-            pkg && capability
-              ? (capability.instructions ?? "").trim() !== (skill.body ?? "").trim() ||
-                (pkg.description ?? "") !== skill.description ||
-                capability.modality !== (skill.modality || "text")
-              : false;
-          if (pkg && !drifted) continue;
-          try {
-            const manifest = skillManifestFromMarkdown(
-              skillMarkdownOf(
-                skill.name,
-                skill.description,
-                skill.modality || "text",
-                skill.body ?? "",
-              ),
-              skill.name + ".md",
-            );
-            manifest.name = skill.name;
-            const skillEntry = manifest.contributes?.skills?.[0];
-            if (skillEntry) skillEntry.title = skill.name;
-            if (pkg) {
-              manifest.id = pkg.packageKey ?? manifest.id;
-              manifest.version = pkg.version ?? "1.0.0";
-              manifest.access = {
-                scope: (pkg.accessScope as "personal" | "marketplace") ?? "personal",
-              };
-            }
-            const resp = await fetch("/api/v2/packages", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ manifest }),
-            });
-            if (resp.ok) changed = true;
-          } catch { /* 单条失败跳过 */ }
-        }
-        if (changed) await onRefresh();
-      } finally {
-        skillSyncBusy.current = false;
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [category, workspaceSkills]);
-  // ---- 共享技能库（小逻工作区 SKILL.md 流通层；listings 并入共享 Skill 页签统一展示） ----
-  const [skillMarketListings, setSkillMarketListings] = useState<
-    SkillMarketListing[]
-  >([]);
-  const [marketStatus, setMarketStatus] = useState<
-    "idle" | "loading" | "ready" | "error"
-  >("idle");
-  const [marketError, setMarketError] = useState("");
-  const [busyId, setBusyId] = useState("");
-  const myPackageItems = os.packages.filter(
-    (item) =>
-      item.packageType === category &&
-      item.lifecycleState !== "uninstalled",
-  );
-
-  async function loadSkillMarket() {
-    setMarketStatus("loading");
-    setMarketError("");
-    try {
-      const resp = await fetch("/api/v2/brain/skill-market");
-      const payload = (await resp.json().catch(() => ({}))) as {
-        listings?: SkillMarketListing[];
-        error?: string;
-      };
-      if (!resp.ok) {
-        throw new Error(payload.error ?? "读取技能市场失败 (" + resp.status + ")");
-      }
-      setSkillMarketListings(payload.listings ?? []);
-      setMarketStatus("ready");
-    } catch (reason) {
-      setMarketError(reason instanceof Error ? reason.message : "读取技能市场失败");
-      setMarketStatus("error");
-    }
-  }
-
-  useEffect(() => {
-    if (category === "skill") void loadSkillMarket();
-  }, [category, source]);
-
-  // 桌面通道探测：Electron 下工作区在本机磁盘，安装/发布必须走本地桥而非服务端工作区
-  const hasDesktopFs =
-    typeof (
-      window as unknown as { xiaoluoDesktop?: { fsAction?: unknown } }
-    ).xiaoluoDesktop?.fsAction === "function";
-  async function desktopFsAction(
-    action: "read" | "write" | "list" | "delete",
-    path: string,
-    content?: string,
-  ): Promise<{ ok: boolean; error?: string; content?: string }> {
-    const bridge = (
-      window as unknown as {
-        xiaoluoDesktop?: {
-          fsAction?: (payload: unknown) => Promise<{
-            error?: string;
-            content?: string;
-          }>;
-        };
-      }
-    ).xiaoluoDesktop;
-    if (!bridge || typeof bridge.fsAction !== "function") {
-      return { ok: false, error: "无桌面通道" };
-    }
-    const res = await bridge.fsAction({ action, path, content, mode: "default" });
-    if (res.error) return { ok: false, error: res.error };
-    return { ok: true, content: res.content };
-  }
-
-  // 工作区文件双通道：Electron 走本地桥，浏览器模式走服务端 /api/v2/brain/fs（技能修改/删除统一入口）
-  async function workspaceFs(
-    action: "read" | "write" | "delete",
-    path: string,
-    content?: string,
-  ): Promise<{ ok: boolean; error?: string; content?: string }> {
-    if (hasDesktopFs) return desktopFsAction(action, path, content);
-    try {
-      const resp = await fetch("/api/v2/brain/fs", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action, path, content, mode: "default" }),
-      });
-      const data = (await resp.json().catch(() => ({}))) as {
-        error?: string;
-        content?: string;
-      };
-      if (!resp.ok) return { ok: false, error: data.error ?? "文件操作失败" };
-      return { ok: true, content: data.content };
-    } catch (reason) {
-      return {
-        ok: false,
-        error: reason instanceof Error ? reason.message : "文件操作失败",
-      };
-    }
-  }
-
-  async function openWorkspaceSkillEditor(skill: { name: string }) {
-    setBusyId("edit:" + skill.name);
-    try {
-      const res = await workspaceFs("read", `skills/${skill.name}/SKILL.md`);
-      if (!res.ok || res.content === undefined) {
-        throw new Error(res.error ?? "读取 SKILL.md 失败");
-      }
-      setEditingSkill({ name: skill.name, content: res.content });
-    } catch (reason) {
-      onNotice(
-        reason instanceof Error ? reason.message : "读取 SKILL.md 失败",
-        "error",
-      );
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  async function saveWorkspaceSkillEdit() {
-    if (!editingSkill) return;
-    setBusyId("edit-save:" + editingSkill.name);
-    try {
-      const res = await workspaceFs(
-        "write",
-        `skills/${editingSkill.name}/SKILL.md`,
-        editingSkill.content,
-      );
-      if (!res.ok) throw new Error(res.error ?? "保存失败");
-      onNotice(editingSkill.name + " 已保存，对话与斜杠引用即按新内容生效。");
-      setEditingSkill(null);
-      setWorkspaceScanTick((tick) => tick + 1);
-    } catch (reason) {
-      onNotice(reason instanceof Error ? reason.message : "保存失败", "error");
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  async function deleteUnifiedSkill(skill: {
-    name: string;
-    pkg?: InstalledPackage;
-  }) {
-    const confirmed = await dialog.confirm(
-      `删除 Skill“${skill.name}”？将同时移除工作区 SKILL.md 与注册表包：画布节点与对话/斜杠条目一并消失。`,
-      { title: "删除 Skill", confirmText: "确认删除", tone: "danger" },
-    );
-    if (!confirmed) return;
-    setBusyId("del:" + skill.name);
-    try {
-      if (skill.pkg) await os.uninstallPackage(skill.pkg.id);
-      await skillFileAction("delete", `skills/${skill.name}`);
-      onNotice(skill.name + " 已删除（画布与对话同步移除）。");
-      setWorkspaceScanTick((tick) => tick + 1);
-      await onRefresh();
-    } catch (reason) {
-      onNotice(reason instanceof Error ? reason.message : "删除失败", "error");
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  async function marketAct(listing: SkillMarketListing) {
-    setBusyId("market:" + listing.publisherId + "/" + listing.name);
-    try {
-      if (hasDesktopFs) {
-        // 桌面模式：正文从服务端共享库取，落盘走本地桥；否则"已安装"只落在服务端工作区，本机看不见也用不了
-        const probe = await desktopFsAction("read", `skills/${listing.name}/SKILL.md`);
-        if (probe.ok) {
-          throw new Error("本地工作区已有同名技能 skills/" + listing.name + "，请先删除后再安装。");
-        }
-        const src = await fetch("/api/v2/brain/skill-market", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "read",
-            name: listing.name,
-            publisherId: listing.publisherId,
-          }),
-        });
-        const srcPayload = (await src.json().catch(() => ({}))) as {
-          content?: string;
-          error?: string;
-        };
-        if (!src.ok) throw new Error(srcPayload.error ?? "读取共享技能正文失败");
-        const wrote = await desktopFsAction(
-          "write",
-          `skills/${listing.name}/SKILL.md`,
-          srcPayload.content ?? "",
-        );
-        if (!wrote.ok) throw new Error(wrote.error ?? "写入本地工作区失败");
-      } else {
-        const resp = await fetch("/api/v2/brain/skill-market", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "install",
-            name: listing.name,
-            publisherId: listing.publisherId,
-          }),
-        });
-        const payload = (await resp.json().catch(() => ({}))) as { error?: string };
-        if (!resp.ok) {
-          throw new Error(payload.error ?? "安装失败");
-        }
-      }
-      onNotice(listing.name + " 已安装为私有技能（仅你可用）。");
-      setWorkspaceScanTick((tick) => tick + 1);
-      await loadSkillMarket();
-    } catch (reason) {
-      onNotice(reason instanceof Error ? reason.message : "操作失败", "error");
-    } finally {
-      setBusyId("");
-    }
-  }
-  const publicPackageItems = marketplacePackages.filter(
-    (item) => item.packageType === category,
-  );
-  const privatePackageItems = myPackageItems.filter(
-    (item) =>
-      item.ownerScope === "personal" &&
-      item.accessScope === "personal",
-  );
-  const ownedSharedPackageItems = myPackageItems.filter(
-    (item) =>
-      item.ownerScope === "personal" &&
-      item.accessScope !== "personal",
-  );
-  const ownedSharedKeys = new Set(
-    ownedSharedPackageItems.map((item) => item.packageKey).filter(Boolean),
-  );
-  const otherSharedPackageItems = publicPackageItems.filter(
-    (item) => !ownedSharedKeys.has(item.packageKey),
-  );
-  const installedSkillNames = new Set(workspaceSkills.map((skill) => skill.name));
-  const myPublishedSkillNames = new Set(
-    skillMarketListings
-      .filter((listing) => listing.publisherId === userId)
-      .map((listing) => listing.name),
-  );
-  // 物种合一：一个技能一张卡（工作区文件 + 注册表包按名字合并）
-  const skillPackageByName = new Map(
-    myPackageItems
-      .filter((item) => item.packageType === "skill")
-      .map((item) => [item.name, item]),
-  );
-  const unifiedSkills: Array<{
-    name: string;
-    description: string;
-    body?: string;
-    modality?: string;
-    pkg?: InstalledPackage;
-  }> =
-    category === "skill"
-      ? [
-          ...workspaceSkills.map((skill) => ({
-            name: skill.name,
-            description: skill.description,
-            body: skill.body,
-            modality: skill.modality,
-            pkg: skillPackageByName.get(skill.name),
-          })),
-          ...myPackageItems
-            .filter(
-              (item) =>
-                item.packageType === "skill" &&
-                !workspaceSkills.some((skill) => skill.name === item.name),
-            )
-            .map((item) => ({
-              name: item.name,
-              description: item.description ?? "",
-              pkg: item,
-            })),
-        ]
-      : [];
-
-  async function install(item: WorkflowMarketplaceItem) {
-    setBusyId(item.id);
-    try {
-      const query = new URLSearchParams(window.location.search);
-      const result = await os.installWorkflow(
-        item.id,
-        item.version,
-        query.get("token") ?? undefined,
-      );
-      const missing = [
-        ...result.missing.skills.map((value) => `Skill：${value}`),
-        ...result.missing.plugins.map((value) => `插件：${value}`),
-        ...result.missing.models.map((value) => `模型：${value}`),
-      ];
-      onNotice(
-        missing.length
-          ? `Workflow 已安装，待补齐 ${missing.join("、")}`
-          : "Workflow 已安装为独立画布，依赖已完成映射。",
-        missing.length ? "info" : "success",
-      );
-    } catch (reason) {
-      onNotice(reason instanceof Error ? reason.message : "安装失败", "error");
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  async function deleteWorkflow(item: WorkflowMarketplaceItem) {
-    const confirmed = await dialog.confirm(
-      `确认删除共享画布“${item.title}”？它将从所有用户的 Workflow 列表中移除，但已经安装生成的独立画布会保留。`,
-      {
-        title: "删除共享画布",
-        confirmText: "确认删除",
-        tone: "danger",
-      },
-    );
-    if (!confirmed) return;
-
-    setBusyId(item.id);
-    try {
-      const response = await fetch(
-        `/api/v2/workflows/marketplace?id=${encodeURIComponent(item.id)}`,
-        { method: "DELETE" },
-      );
-      const payload = (await response.json().catch(() => ({}))) as {
-        error?: string;
-      };
-      if (!response.ok) {
-        throw new Error(payload.error ?? "删除共享画布失败");
-      }
-      await onRefresh();
-      onNotice(`${item.title} 已从 Workflow 列表中删除。`);
-    } catch (reason) {
-      onNotice(
-        reason instanceof Error ? reason.message : "删除共享画布失败",
-        "error",
-      );
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  async function addMarketplacePackage(item: MarketplacePackage) {
-    setBusyId(item.id);
-    try {
-      if (item.packageType === "skill") {
-        const result = await os.addPackageToAvailable(item.id);
-        await onRefresh();
-        onNotice(`${result.package.name} 已添加到可用 Skill。`);
-        return;
-      }
-      const result = await os.installPackage(JSON.stringify(item.manifest));
-      await onRefresh();
-      onNotice(`${result.package.name} 已安装。`);
-    } catch (reason) {
-      onNotice(
-        reason instanceof Error
-          ? reason.message
-          : item.packageType === "skill"
-            ? "添加到可用 Skill 失败"
-            : "安装失败",
-        "error",
-      );
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  // 内置样例：让用户不用先自己打包，就能验证结果面板的插件页签链路
-  async function installSamplePanelPlugin() {
-    setBusyId("sample-panel-plugin");
-    try {
-      const response = await fetch("/samples/xiaoluo-dock-panel-demo.zip");
-      if (!response.ok) {
-        throw new Error(`示例插件包读取失败（${response.status}）`);
-      }
-      const file = new File([await response.blob()], "示例面板插件.zip", {
-        type: "application/zip",
-      });
-      const result = await os.installPackageArchive(file, "personal");
-      await onRefresh();
-      onNotice(
-        `${result.package.name} 已安装。在画布右键“添加插件”里选它并点“固定到插件台”。`,
-      );
-    } catch (reason) {
-      onNotice(
-        reason instanceof Error ? reason.message : "示例插件安装失败",
-        "error",
-      );
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  async function removeAvailableSkill(item: InstalledPackage) {
-    const confirmed = await dialog.confirm(
-      `从你的“可用 Skill”中移除“${item.name}”？共享 Skill 本身不会被删除，也不会影响其他用户。`,
-      {
-        title: "移除可用 Skill",
-        confirmText: "确认移除",
-        tone: "danger",
-      },
-    );
-    if (!confirmed) return;
-
-    setBusyId(item.id);
-    try {
-      const result = await os.removePackageFromAvailable(item.id);
-      await onRefresh();
-      onNotice(`${result.package.name} 已从你的可用 Skill 中移除。`);
-    } catch (reason) {
-      onNotice(
-        reason instanceof Error ? reason.message : "移除可用 Skill 失败",
-        "error",
-      );
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  async function savePluginSettings(
-    item: InstalledPackage,
-    settings: {
-      accessScope?: "personal" | "marketplace";
-      assetTypes?: MediaPluginType[];
-    },
-  ) {
-    if (
-      settings.accessScope &&
-      settings.accessScope !== item.accessScope
-    ) {
-      const nextLabel =
-        settings.accessScope === "personal" ? "私有" : "共享";
-      const confirmed = await dialog.confirm(
-        `确认将“${item.name}”改为${nextLabel}插件？`,
-        {
-          title: "修改插件可见范围",
-          confirmText: `改为${nextLabel}`,
-        },
-      );
-      if (!confirmed) return false;
-    }
-
-    setBusyId(item.id);
-    try {
-      await os.updatePackageSettings(item.id, settings);
-      await onRefresh();
-      if (settings.accessScope && source !== "installed") {
-        setSource(
-          settings.accessScope === "personal" ? "private" : "shared",
-        );
-      }
-      onNotice(`${item.name} 的插件设置已保存。`);
-      return true;
-    } catch (reason) {
-      onNotice(
-        reason instanceof Error ? reason.message : "保存插件设置失败",
-        "error",
-      );
-      return false;
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  async function deleteSharedSkill(
-    item: Pick<InstalledPackage, "id" | "name" | "packageType">,
-  ) {
-    const confirmed = await dialog.confirm(
-      `删除共享 Skill“${item.name}”后，它将从所有用户的共享列表中移除。已经添加到个人账户的副本不会被强制删除。`,
-      {
-        title: "删除共享 Skill",
-        confirmText: "确认删除",
-        tone: "danger",
-      },
-    );
-    if (!confirmed) return;
-    setBusyId(item.id);
-    try {
-      await os.uninstallPackage(item.id);
-      await onRefresh();
-      onNotice(`${item.name} 已从共享 Skill 中删除。`);
-    } catch (reason) {
-      onNotice(
-        reason instanceof Error ? reason.message : "删除共享 Skill 失败",
-        "error",
-      );
-    } finally {
-      setBusyId("");
-    }
-  }
-
-  return (
-    <div className="workflow-marketplace">
-      <div className="marketplace-toolbar">
-        <div className="marketplace-categories" role="tablist">
-          {([
-            ["skill", "Skill"],
-            ["plugin", "插件"],
-            ["workflow", "Workflow"],
-          ] as const).map(([value, label]) => (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={category === value}
-              className={category === value ? "is-active" : ""}
-              key={value}
-              onClick={() => {
-                setCategory(value);
-              }}
-            >
-              {value === "workflow" ? (
-                <Workflow size={15} />
-              ) : value === "plugin" ? (
-                <PlugZap size={15} />
-              ) : (
-                <Code2 size={15} />
-              )}
-              {label}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          className="secondary-button compact"
-          onClick={() => void onRefresh()}
-        >
-          <RefreshCw size={14} /> 刷新
-        </button>
-      </div>
-
-      {category !== "workflow" && (
-        <div className="marketplace-source-tabs" role="tablist" aria-label="能力来源">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={source === "installed"}
-            className={source === "installed" ? "is-active" : ""}
-            onClick={() => setSource("installed")}
-          >
-            {category === "skill" ? "可用 Skill" : "可用插件"}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={source === "private"}
-            className={source === "private" ? "is-active" : ""}
-            onClick={() => setSource("private")}
-          >
-            {category === "skill" ? "私有 Skill" : "私有插件"}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={source === "shared"}
-            className={source === "shared" ? "is-active" : ""}
-            onClick={() => setSource("shared")}
-          >
-            {category === "skill" ? "共享 Skill" : "共享插件"}
-          </button>
-        </div>
-      )}
-
-      {category === "workflow" ? (
-        status === "loading" ? (
-          <RegistryLoading label="正在读取 Workflow 商城" />
-        ) : status === "error" ? (
-          <div className="registry-banner is-error">
-            <CircleAlert size={16} />
-            <span>{error}</span>
-            <button type="button" onClick={() => void onRefresh()}>
-              重试
-            </button>
-          </div>
-        ) : workflows.length ? (
-          <div className="workflow-market-grid">
-            {workflows.map((item) => (
-              <article className="workflow-market-card" key={item.id}>
-                <header>
-                  <span><Workflow size={19} /></span>
-                  <div>
-                    <h3>{item.title}</h3>
-                    <small>
-                      @{item.author.username} · v{item.version} · {item.visibility}
-                    </small>
-                  </div>
-                  <b>{item.category}</b>
-                </header>
-                <p>{item.description}</p>
-                <div className="workflow-card-counts">
-                  <span>{item.materialCount} 素材位</span>
-                  <span>{item.pluginCount} 插件</span>
-                  <span>{item.executionCount} 执行节点</span>
-                  <span>{item.resultCount} 结果位</span>
-                </div>
-                <div className="workflow-card-tags">
-                  {item.tags.map((tag) => <span key={tag}>#{tag}</span>)}
-                  {!item.tags.length && <span>#通用</span>}
-                </div>
-                <div className="workflow-card-requirements">
-                  <small>
-                    依赖 {item.requirements.skills.length} 个 Skill ·{" "}
-                    {item.requirements.plugins.length} 个插件 ·{" "}
-                    {item.requirements.models.length} 类模型
-                  </small>
-                  <small>已安装 {item.installCount} 次</small>
-                </div>
-                <footer>
-                  {isSystemAdmin && (
-                    <button
-                      type="button"
-                      className="workflow-admin-delete"
-                      aria-label={`删除画布 ${item.title}`}
-                      title="删除共享画布"
-                      disabled={busyId === item.id}
-                      onClick={() => void deleteWorkflow(item)}
-                    >
-                      {busyId === item.id ? (
-                        <LoaderCircle size={15} className="spin" />
-                      ) : (
-                        <Trash2 size={15} />
-                      )}
-                      <span>删除画布</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="primary-button compact"
-                    disabled={busyId === item.id}
-                    onClick={() => void install(item)}
-                  >
-                    {busyId === item.id ? (
-                      <LoaderCircle size={14} className="spin" />
-                    ) : (
-                      <Download size={14} />
-                    )}
-                    安装到当前项目
-                  </button>
-                </footer>
-              </article>
-            ))}
-          </div>
-        ) : (
-          <div className="extension-empty">
-            <span><Workflow size={24} /></span>
-            <h3>还没有可用的 Workflow</h3>
-            <p>回到画布点击“分享”，即可发布第一个可安装 Workflow。</p>
-          </div>
-        )
-      ) : status === "loading" ? (
-        <RegistryLoading label="正在读取 Skill / 插件商城" />
-      ) : status === "error" ? (
-        <div className="registry-banner is-error">
-          <CircleAlert size={16} />
-          <span>{error}</span>
-          <button type="button" onClick={() => void onRefresh()}>
-            重试
-          </button>
-        </div>
-      ) : source === "installed" &&
-        (myPackageItems.length ||
-          (category === "skill" && workspaceSkills.length)) ? (
-        <div className="workflow-market-grid">
-          {unifiedSkills.map((skill) => {
-            const pkg = skill.pkg;
-            const modalityLabels = pkg
-              ? getSkillTypeLabels(pkg, os.capabilities)
-              : [
-                  skillTypeLabel[(skill.modality as NodeKind) ?? "text"] ??
-                    "未标注类型",
-                ];
-            return (
-              <article
-                className="workflow-market-card package-market-card is-success"
-                key={`uni/${skill.name}`}
-              >
-                <header>
-                  <span>
-                    <Code2 size={19} />
-                  </span>
-                  <div>
-                    <h3>{skill.name}</h3>
-                    <small>
-                      {pkg
-                        ? `v${pkg.version} · ${runtimeMeta[pkg.runtimeType].label}`
-                        : "工作区 · SKILL.md"}
-                    </small>
-                  </div>
-                  <b>
-                    {pkg
-                      ? accessScopeLabel[pkg.accessScope ?? "personal"]
-                      : myPublishedSkillNames.has(skill.name)
-                        ? "共享"
-                        : "私有"}
-                  </b>
-                </header>
-                <p>{skill.description || "未填写说明"}</p>
-                <div className="workflow-card-tags">
-                  {modalityLabels.map((label) => (
-                    <span key={label}>{label}</span>
-                  ))}
-                  <span>/{skill.name}</span>
-                </div>
-                <footer>
-                  <div className="package-install-status is-success">
-                    <Check size={13} />
-                    <strong>已安装</strong>
-                    <span>画布与对话 / 斜杠引用皆可用</span>
-                  </div>
-                  <div className="package-manage-actions">
-                    <button
-                      type="button"
-                      className="secondary-button compact"
-                      disabled={busyId === "edit:" + skill.name}
-                      onClick={() => {
-                        if (pkg) {
-                          onEditSkill(pkg);
-                          return;
-                        }
-                        void openWorkspaceSkillEditor({ name: skill.name });
-                      }}
-                    >
-                      <SquarePen size={14} />
-                      修改 Skill
-                    </button>
-                    <button
-                      type="button"
-                      className="danger-text-button"
-                      disabled={busyId === "del:" + skill.name}
-                      onClick={() => void deleteUnifiedSkill(skill)}
-                    >
-                      <Trash2 size={14} />
-                      删除
-                    </button>
-                  </div>
-                </footer>
-              </article>
-            );
-          })}
-          {myPackageItems
-            .filter(
-              (item) =>
-                !(category === "skill" && item.packageType === "skill"),
-            )
-            .map((item) => (
-            <article className={`workflow-market-card package-market-card is-${packageInstallStatus(item).kind}`} key={item.id}>
-              <header>
-                <span>
-                  {category === "skill" ? <Code2 size={19} /> : <PlugZap size={19} />}
-                </span>
-                <div>
-                  <h3>{item.name}</h3>
-                  <small>v{item.version} · {runtimeMeta[item.runtimeType].label}</small>
-                </div>
-                <b>{accessScopeLabel[item.accessScope ?? "personal"]}</b>
-              </header>
-              <p>{item.description || "未填写说明"}</p>
-              <div className="workflow-card-tags">
-                {category === "skill" ? (
-                  getSkillTypeLabels(item, os.capabilities).map((label) => (
-                    <span key={label}>{label}</span>
-                  ))
-                ) : (
-                  <>
-                    <span>{item.contributionCount} 项能力</span>
-                    <span>{item.trustState ?? "unverified"}</span>
-                  </>
-                )}
-              </div>
-              <footer>
-                <div className={`package-install-status is-${packageInstallStatus(item).kind}`}>
-                  {packageInstallStatus(item).kind === "installing" ? (
-                    <LoaderCircle size={13} className="spin" />
-                  ) : packageInstallStatus(item).kind === "success" ? (
-                    <Check size={13} />
-                  ) : (
-                    <CircleAlert size={13} />
-                  )}
-                  <strong>{packageInstallStatus(item).label}</strong>
-                  <span>{packageInstallStatus(item).detail}</span>
-                </div>
-                {(item.canManage ||
-                  (item.packageType === "skill" &&
-                    item.availabilitySource === "added")) && (
-                  <div className="package-manage-actions">
-                    {item.canManage && (
-                      <button
-                        type="button"
-                        className="secondary-button compact"
-                        disabled={busyId === item.id}
-                        onClick={() =>
-                          item.packageType === "skill"
-                            ? onEditSkill(item)
-                            : onEditPackage(item)
-                        }
-                      >
-                        <SquarePen size={14} />
-                        {item.packageType === "skill"
-                          ? "修改 Skill"
-                          : "修改插件"}
-                      </button>
-                    )}
-                    {item.packageType === "plugin" &&
-                    pluginDockPanels(item).length ? (
-                      <button
-                        type="button"
-                        className="secondary-button compact"
-                        disabled={busyId === item.id}
-                        onClick={() => {
-                          const pinned = setPluginPanelsPinned(
-                            pluginDockPanels(item),
-                            arePluginPanelsPinned(pluginDockPanels(item)),
-                          );
-                          onNotice(
-                            pinned.includes(pluginDockPanels(item)[0].tabId)
-                              ? `${item.name} 已固定到插件台页签。`
-                              : `${item.name} 已从结果面板页签取消固定。`,
-                          );
-                        }}
-                      >
-                        <Pin size={14} />
-                        {arePluginPanelsPinned(pluginDockPanels(item))
-                          ? "已固定面板"
-                          : "固定到插件台"}
-                      </button>
-                    ) : null}
-                    {item.canManage && item.packageType === "plugin" && (
-                      <PluginCardQuickSettings
-                        key={`${item.id}:${item.accessScope}:${mediaPluginTypes(item).join(",")}`}
-                        item={item}
-                        disabled={busyId === item.id}
-                        onSave={(settings) =>
-                          savePluginSettings(item, settings)
-                        }
-                      />
-                    )}
-                    {item.packageType === "skill" &&
-                    item.availabilitySource === "added" ? (
-                      <button
-                        type="button"
-                        className="danger-text-button"
-                        disabled={busyId === item.id}
-                        onClick={() => void removeAvailableSkill(item)}
-                      >
-                        <Trash2 size={14} />
-                        移除
-                      </button>
-                    ) : item.canManage ? (
-                      <button
-                        type="button"
-                        className="danger-text-button"
-                        disabled={busyId === item.id}
-                        onClick={async () => {
-                          if (!(await dialog.confirm(
-                            `删除“${item.name}”后，画布中的对应选项也会同步移除。`,
-                            {
-                              title: "删除扩展能力",
-                              confirmText: "确认删除",
-                              tone: "danger",
-                            },
-                          ))) return;
-                          setBusyId(item.id);
-                          try {
-                            await os.uninstallPackage(item.id);
-                            await onRefresh();
-                            onNotice(`${item.name} 已删除。`);
-                          } catch (reason) {
-                            onNotice(
-                              reason instanceof Error
-                                ? reason.message
-                                : "删除失败",
-                              "error",
-                            );
-                          } finally {
-                            setBusyId("");
-                          }
-                        }}
-                      >
-                        <Trash2 size={14} />
-                        删除
-                      </button>
-                    ) : null}
-                  </div>
-                )}
-              </footer>
-            </article>
-          ))}
-        </div>
-      ) : source === "private" && privatePackageItems.length ? (
-        <div className="workflow-market-grid">
-          {privatePackageItems.map((item) => (
-            <article className="workflow-market-card package-market-card" key={item.id}>
-              <header>
-                <span>
-                  {category === "skill" ? <Code2 size={19} /> : <PlugZap size={19} />}
-                </span>
-                <div>
-                  <h3>{item.name}</h3>
-                  <small>v{item.version} · {runtimeMeta[item.runtimeType].label}</small>
-                </div>
-                <b>私有</b>
-              </header>
-              <p>{item.description || "未填写说明"}</p>
-              <div className="workflow-card-tags">
-                {category === "skill" ? (
-                  getSkillTypeLabels(item, os.capabilities).map((label) => (
-                    <span key={label}>{label}</span>
-                  ))
-                ) : (
-                  <>
-                    <span>{item.contributionCount} 项能力</span>
-                    <span>仅自己可见</span>
-                  </>
-                )}
-              </div>
-              {item.canManage && item.packageType === "plugin" && (
-                <footer>
-                  <div className="package-manage-actions">
-                    <button
-                      type="button"
-                      className="secondary-button compact"
-                      disabled={busyId === item.id}
-                      onClick={() => onEditPackage(item)}
-                    >
-                      <SquarePen size={14} />
-                      修改
-                    </button>
-                    <PluginCardQuickSettings
-                      key={`${item.id}:${item.accessScope}:${mediaPluginTypes(item).join(",")}`}
-                      item={item}
-                      disabled={busyId === item.id}
-                      onSave={(settings) =>
-                        savePluginSettings(item, settings)
-                      }
-                    />
-                  </div>
-                </footer>
-              )}
-            </article>
-          ))}
-        </div>
-      ) : source === "shared" &&
-        (ownedSharedPackageItems.length ||
-          otherSharedPackageItems.length ||
-          (category === "skill" && skillMarketListings.length)) ? (
-        <div className="workflow-market-grid">
-          {ownedSharedPackageItems.map((item) => (
-            <article
-              className="workflow-market-card package-market-card"
-              key={item.id}
-            >
-              <header>
-                <span>
-                  {category === "skill" ? (
-                    <Code2 size={19} />
-                  ) : (
-                    <PlugZap size={19} />
-                  )}
-                </span>
-                <div>
-                  <h3>{item.name}</h3>
-                  <small>
-                    v{item.version} · {runtimeMeta[item.runtimeType].label}
-                  </small>
-                </div>
-                <b>我的共享</b>
-              </header>
-              <p>{item.description || "未填写说明"}</p>
-              <div className="workflow-card-tags">
-                {category === "skill" ? (
-                  getSkillTypeLabels(item, os.capabilities).map((label) => (
-                    <span key={label}>{label}</span>
-                  ))
-                ) : (
-                  <>
-                    <span>{item.contributionCount} 项能力</span>
-                    <span>
-                      {item.enabled
-                        ? "已发布"
-                        : item.trustState === "quarantined"
-                          ? "已隔离"
-                          : "等待安全审核"}
-                    </span>
-                  </>
-                )}
-              </div>
-              {item.canManage && (
-                <footer>
-                  <div className="package-manage-actions">
-                    <button
-                      type="button"
-                      className="secondary-button compact"
-                      disabled={busyId === item.id}
-                      onClick={() =>
-                        item.packageType === "plugin"
-                          ? onEditPackage(item)
-                          : onEditSkill(item)
-                      }
-                    >
-                      {busyId === item.id ? (
-                        <LoaderCircle size={14} className="spin" />
-                      ) : (
-                        <SquarePen size={14} />
-                      )}
-                      修改
-                    </button>
-                    {item.packageType === "plugin" && (
-                      <PluginCardQuickSettings
-                        key={`${item.id}:${item.accessScope}:${mediaPluginTypes(item).join(",")}`}
-                        item={item}
-                        disabled={busyId === item.id}
-                        onSave={(settings) =>
-                          savePluginSettings(item, settings)
-                        }
-                      />
-                    )}
-                    {item.packageType === "skill" && (
-                      <button
-                        type="button"
-                        className="danger-text-button"
-                        disabled={busyId === item.id}
-                        onClick={() => void deleteSharedSkill(item)}
-                      >
-                        <Trash2 size={14} />
-                        删除
-                      </button>
-                    )}
-                  </div>
-                </footer>
-              )}
-            </article>
-          ))}
-          {otherSharedPackageItems.map((item) => (
-            <article className="workflow-market-card package-market-card" key={item.id}>
-              <header>
-                <span>
-                  {category === "skill" ? <Code2 size={19} /> : <PlugZap size={19} />}
-                </span>
-                <div>
-                  <h3>{item.name}</h3>
-                  <small>
-                    @{item.publisher.username} · v{item.version} ·{" "}
-                    {runtimeMeta[item.runtimeType].label}
-                  </small>
-                </div>
-                <b>
-                  {item.publisher.platformRole === "system_admin"
-                    ? "管理员共享"
-                    : "用户共享"}
-                </b>
-              </header>
-              <p>{item.description || "未填写说明"}</p>
-              <div className="workflow-card-tags">
-                {category === "skill" ? (
-                  getSkillTypeLabels(item, os.capabilities).map((label) => (
-                    <span key={label}>{label}</span>
-                  ))
-                ) : item.permissions.length ? (
-                  item.permissions.slice(0, 4).map((permission) => (
-                    <span key={permission}>{permission}</span>
-                  ))
-                ) : (
-                  <span>零权限</span>
-                )}
-              </div>
-              <footer>
-                <button
-                  type="button"
-                  className="primary-button compact"
-                  disabled={item.installed || busyId === item.id}
-                  onClick={() => void addMarketplacePackage(item)}
-                >
-                  {busyId === item.id ? (
-                    <LoaderCircle size={14} className="spin" />
-                  ) : (
-                    item.packageType === "skill" ? (
-                      <PackagePlus size={14} />
-                    ) : (
-                      <Download size={14} />
-                    )
-                  )}
-                  {item.installed
-                    ? item.packageType === "skill"
-                      ? "已添加"
-                      : "已安装"
-                    : item.packageType === "skill"
-                      ? "添加到可用 Skill"
-                      : "安装"}
-                </button>
-                {isSystemAdmin && item.packageType === "skill" && (
-                  <button
-                    type="button"
-                    className="danger-text-button"
-                    disabled={busyId === item.id}
-                    onClick={() => void deleteSharedSkill(item)}
-                  >
-                    <Trash2 size={14} />
-                    删除
-                  </button>
-                )}
-              </footer>
-            </article>
-          ))}
-          {category === "skill" &&
-            skillMarketListings.map((item) => {
-              const key = item.publisherId + "/" + item.name;
-              const mine = item.publisherId === userId;
-              const installed = hasDesktopFs
-                ? installedSkillNames.has(item.name)
-                : item.localCopy;
-              return (
-                <article className="workflow-market-card package-market-card" key={key}>
-                  <header>
-                    <span>
-                      <Code2 size={19} />
-                    </span>
-                    <div>
-                      <h3>{item.name}</h3>
-                      <small>
-                        @{item.publisherName || "匿名"} · {item.publishedAt.slice(0, 10)}
-                      </small>
-                    </div>
-                    <b>{mine ? "我发布的" : installed ? "已安装" : "共享技能库"}</b>
-                  </header>
-                  <p>{item.description || "未填写说明"}</p>
-                  <div className="workflow-card-tags">
-                    <span>SKILL.md</span>
-                    <span>装进小逻工作区</span>
-                    {installed ? <span>本地已有</span> : null}
-                  </div>
-                  <footer>
-                    <button
-                      type="button"
-                      className="primary-button compact"
-                      disabled={installed || busyId === key}
-                      onClick={() => void marketAct(item)}
-                    >
-                      {busyId === key ? (
-                        <LoaderCircle size={14} className="spin" />
-                      ) : (
-                        <PackagePlus size={14} />
-                      )}
-                      {installed ? "已安装" : "安装"}
-                    </button>
-                  </footer>
-                </article>
-              );
-            })}
-          {category === "skill" && marketStatus === "error" && (
-            <div
-              className="registry-banner is-error"
-              style={{ gridColumn: "1 / -1" }}
-            >
-              <CircleAlert size={16} />
-              <span>共享技能库读取失败：{marketError}</span>
-              <button type="button" onClick={() => void loadSkillMarket()}>
-                重试
-              </button>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="extension-empty">
-          <span>{category === "skill" ? <Code2 size={24} /> : <PlugZap size={24} />}</span>
-          <h3>
-            {source === "installed"
-              ? `当前账号还没有可用${category === "skill" ? " Skill" : "插件"}`
-              : source === "private"
-                ? `还没有私有${category === "skill" ? " Skill" : "插件"}`
-                : `暂时没有共享${category === "skill" ? " Skill" : "插件"}`}
-          </h3>
-          <p>
-            {source === "installed"
-              ? "通过“创建 Skill”或“导入 Package”接入后，会同步到这里和画布。"
-              : source === "private"
-                ? `创建或安装${category === "skill" ? " Skill" : "插件"}时选择“私有”，它只会对你本人显示。`
-                : `系统管理员发布的${category === "skill" ? " Skill" : "插件"}、用户主动设为共享的${category === "skill" ? " Skill" : "插件"}，都会显示在这里供所有用户添加。`}
-            {category === "skill"
-              ? "也可以直接对小逻说“安装 XX 技能”，从共享技能库一步装好。"
-              : ""}
-          </p>
-          {source === "installed" && category === "plugin" ? (
-            <button
-              type="button"
-              className="secondary-button compact"
-              disabled={busyId === "sample-panel-plugin"}
-              onClick={() => void installSamplePanelPlugin()}
-            >
-              {busyId === "sample-panel-plugin" ? (
-                <LoaderCircle size={14} className="spin" />
-              ) : (
-                <PlugZap size={14} />
-              )}
-              安装示例面板插件
-            </button>
-          ) : null}
-        </div>
-      )}
-      {editingSkill && (
-        <div
-          className="extension-modal-backdrop"
-          role="presentation"
-          onMouseDown={() => setEditingSkill(null)}
-        >
-          <div
-            className="extension-modal package-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-label={`修改 Skill ${editingSkill.name}`}
-            onMouseDown={(event) => event.stopPropagation()}
-            style={{ width: "min(760px, 92vw)" }}
-          >
-            <div className="modal-heading">
-              <div>
-                <h2>修改 Skill：{editingSkill.name}</h2>
-                <p>
-                  直接编辑 SKILL.md 正文，保存后对话与斜杠引用即按新内容生效。
-                </p>
-              </div>
-              <button type="button" onClick={() => setEditingSkill(null)}>
-                <X size={18} />
-              </button>
-            </div>
-            <textarea
-              className="skill-editor-textarea"
-              value={editingSkill.content}
-              onChange={(event) =>
-                setEditingSkill({
-                  name: editingSkill.name,
-                  content: event.target.value,
-                })
-              }
-              rows={18}
-              spellCheck={false}
-            />
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="secondary-button"
-                onClick={() => setEditingSkill(null)}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                className="primary-button"
-                disabled={busyId === "edit-save:" + editingSkill.name}
-                onClick={() => void saveWorkspaceSkillEdit()}
-              >
-                {busyId === "edit-save:" + editingSkill.name ? (
-                  <LoaderCircle size={14} className="spin" />
-                ) : (
-                  <Check size={14} />
-                )}
-                保存
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
 
 function PackagesPanel({
   os,
@@ -2195,9 +588,6 @@ function PackagesPanel({
                       <span>{runtimeMeta[item.runtimeType].label}</span>
                       <span>{item.contributionCount} 项贡献</span>
                       <span>信任：{item.trustState ?? "unverified"}</span>
-                      <span>
-                        权限：{accessScopeLabel[item.accessScope ?? "personal"]}
-                      </span>
                     </div>
                   </div>
 
@@ -2431,13 +821,8 @@ function PackageDialog({
   const [assetTypes, setAssetTypes] = useState<MediaPluginType[]>(() =>
     normalizeMediaPluginTypes(initial?.manifest?.assetTypes),
   );
-  const [accessScope, setAccessScope] = useState<
-    "personal" | "marketplace"
-  >(
-    initial?.accessScope === "marketplace"
-      ? "marketplace"
-      : "personal",
-  );
+  const accessScope =
+    initial?.accessScope === "marketplace" ? "marketplace" : "personal";
   const [archiveFile, setArchiveFile] = useState<File | null>(null);
   const [githubUrl, setGithubUrl] = useState("");
   const [githubRef, setGithubRef] = useState("");
@@ -2728,24 +1113,8 @@ function PackageDialog({
         )}
 
         <div className="package-install-body">
-        <section className="package-access-picker">
-          <label className="package-access-select">
-            <span>可见范围</span>
-            <select
-              value={accessScope}
-              onChange={(event) =>
-                setAccessScope(
-                  event.target.value as "personal" | "marketplace",
-                )
-              }
-            >
-              <option value="personal">私有（仅自己可见和使用）</option>
-              <option value="marketplace">
-                共享（审核通过后供所有用户添加）
-              </option>
-            </select>
-          </label>
-          {manifestIsPlugin && (
+        {manifestIsPlugin && (
+          <section className="package-access-picker">
             <div className="package-asset-types">
               <span>适用类型</span>
               <div className="package-asset-type-options" aria-label="插件适用类型">
@@ -2772,8 +1141,8 @@ function PackageDialog({
                 ))}
               </div>
             </div>
-          )}
-        </section>
+          </section>
+        )}
         {mode === "archive" && (
           <div className="package-source-panel package-archive-panel">
             <div className="package-source-heading">
@@ -3029,13 +1398,8 @@ function SkillBuilderDialog({
   const [instructions, setInstructions] = useState(
     initial?.instructions ?? "",
   );
-  const [accessScope, setAccessScope] = useState<
-    "personal" | "marketplace"
-  >(
-    initialOwner?.accessScope === "marketplace"
-      ? "marketplace"
-      : "personal",
-  );
+  const accessScope =
+    initialOwner?.accessScope === "marketplace" ? "marketplace" : "personal";
   const [inputSchema, setInputSchema] = useState<Record<string, unknown>>(
     initial?.inputSchema ?? {
       type: "object",
@@ -3047,6 +1411,16 @@ function SkillBuilderDialog({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [activeSection, setActiveSection] = useState<
+    "basic" | "instructions" | "options"
+  >("basic");
+
+  function jumpToSection(section: "basic" | "instructions" | "options") {
+    setActiveSection(section);
+    document
+      .getElementById(`skill-builder-${section}`)
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
 
   async function submit() {
     const title = name.trim();
@@ -3136,122 +1510,178 @@ function SkillBuilderDialog({
 
   return (
     <div
-      className="extension-modal-backdrop"
+      className="extension-modal-backdrop skill-builder-backdrop"
       role="presentation"
       onMouseDown={onClose}
     >
-      <div
-        className="extension-modal skill-builder-modal"
+      <section
+        className="skill-builder-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="skill-builder-title"
         onMouseDown={(event) => event.stopPropagation()}
       >
-        <div className="modal-heading">
+        <header>
           <div>
             <span className="eyebrow">CUSTOM SKILL</span>
             <h2 id="skill-builder-title">
               {initial ? "编辑 Skill 选项" : "创建自己的 Skill"}
             </h2>
-            <p>
-              保存后，选项、端口和兼容模型会同步到画布节点，并保留历史版本快照。
-            </p>
           </div>
-          <button type="button" aria-label="关闭" onClick={onClose}>
-            <X size={18} />
-          </button>
-        </div>
-        <div className="skill-builder-grid">
-          <label>
-            Skill 名称
-            <input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="例如：品牌主视觉生成"
-            />
-          </label>
-          <label>
-            节点类型
-            <select
-              value={modality}
-              onChange={(event) =>
-                setModality(event.target.value as NodeKind)
-              }
-            >
-              <option value="text">文本</option>
-              <option value="image">图片</option>
-              <option value="video">视频</option>
-              <option value="audio">音频</option>
-              <option value="document">文档</option>
-            </select>
-          </label>
-          <label className="skill-access-scope">
-            使用权限
-            <select
-              value={accessScope}
-              onChange={(event) =>
-                setAccessScope(
-                  event.target.value as "personal" | "marketplace",
-                )
-              }
-            >
-              <option value="personal">私有 Skill（仅自己可见）</option>
-              <option value="marketplace">
-                共享 Skill（所有用户可见并可添加）
-              </option>
-            </select>
-          </label>
-          <label className="skill-builder-span">
-            说明
-            <textarea
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="说明这个 Skill 在节点中完成什么任务"
-            />
-          </label>
-          <label className="skill-builder-span">
-            执行规则 / Prompt
-            <textarea
-              className="skill-instructions-editor"
-              value={instructions}
-              onChange={(event) => setInstructions(event.target.value)}
-              placeholder="写入 Skill 的完整执行规则；从 .md 安装时会自动使用 Markdown 正文。"
-            />
-          </label>
-        </div>
-        <SchemaOptionBuilder
-          title="Skill 节点选项"
-          schema={inputSchema}
-          uiSchema={uiSchema}
-          onChange={(schema, nextUiSchema) => {
-            setInputSchema(schema);
-            setUiSchema(nextUiSchema);
-          }}
-        />
-        {error && (
-          <div className="modal-error">
-            <CircleAlert size={14} /> {error}
-          </div>
-        )}
-        <div className="modal-actions">
-          <button type="button" className="secondary-button" onClick={onClose}>
-            取消
-          </button>
           <button
             type="button"
-            className="primary-button"
-            disabled={busy}
-            onClick={() => void submit()}
+            className="skill-builder-close"
+            aria-label="关闭"
+            onClick={onClose}
           >
-            {busy ? (
-              <LoaderCircle size={15} className="spin" />
-            ) : (
-              <Code2 size={15} />
-            )}
-            {initial ? "保存并同步" : "创建并同步"}
+            <X size={18} />
           </button>
+        </header>
+        <div className="skill-builder-layout">
+          <aside className="skill-builder-sidebar" aria-label="Skill 配置分类">
+            <button
+              type="button"
+              className={activeSection === "basic" ? "active" : ""}
+              onClick={() => jumpToSection("basic")}
+            >
+              <Braces size={17} />
+              <span>基本信息</span>
+              <ChevronRight size={14} />
+            </button>
+            <button
+              type="button"
+              className={activeSection === "instructions" ? "active" : ""}
+              onClick={() => jumpToSection("instructions")}
+            >
+              <FileText size={17} />
+              <span>执行规则</span>
+              <ChevronRight size={14} />
+            </button>
+            <button
+              type="button"
+              className={activeSection === "options" ? "active" : ""}
+              onClick={() => jumpToSection("options")}
+            >
+              <SlidersHorizontal size={17} />
+              <span>节点选项</span>
+              <ChevronRight size={14} />
+            </button>
+            <div className="skill-builder-note">
+              <ShieldCheck size={15} />
+              <span>
+                保存后，选项、端口和兼容模型会同步到画布节点，并保留历史版本快照。
+              </span>
+            </div>
+          </aside>
+          <div className="skill-builder-content">
+            <div className="skill-builder-scroll">
+              <section
+                id="skill-builder-basic"
+                className="skill-builder-card"
+              >
+                <div className="skill-builder-card-head">
+                  <h3>基本信息</h3>
+                  <p>设置 Skill 名称、节点类型和用途说明。</p>
+                </div>
+                <div className="skill-builder-grid">
+                  <label>
+                    Skill 名称
+                    <input
+                      value={name}
+                      onChange={(event) => setName(event.target.value)}
+                      placeholder="例如：品牌主视觉生成"
+                    />
+                  </label>
+                  <label>
+                    节点类型
+                    <select
+                      value={modality}
+                      onChange={(event) =>
+                        setModality(event.target.value as NodeKind)
+                      }
+                    >
+                      <option value="text">文本</option>
+                      <option value="image">图片</option>
+                      <option value="video">视频</option>
+                      <option value="audio">音频</option>
+                      <option value="document">文档</option>
+                    </select>
+                  </label>
+                  <label className="skill-builder-span">
+                    说明
+                    <textarea
+                      value={description}
+                      onChange={(event) => setDescription(event.target.value)}
+                      placeholder="说明这个 Skill 在节点中完成什么任务"
+                    />
+                  </label>
+                </div>
+              </section>
+              <section
+                id="skill-builder-instructions"
+                className="skill-builder-card"
+              >
+                <div className="skill-builder-card-head">
+                  <h3>执行规则 / Prompt</h3>
+                  <p>写入 Skill 的完整执行规则，画布节点和对话调用都会使用这份说明。</p>
+                </div>
+                <div className="skill-builder-grid">
+                  <label className="skill-builder-span">
+                    执行规则 / Prompt
+                    <textarea
+                      className="skill-instructions-editor"
+                      value={instructions}
+                      onChange={(event) => setInstructions(event.target.value)}
+                      placeholder="写入 Skill 的完整执行规则；从 .md 安装时会自动使用 Markdown 正文。"
+                    />
+                  </label>
+                </div>
+              </section>
+              <section
+                id="skill-builder-options"
+                className="skill-builder-card"
+              >
+                <SchemaOptionBuilder
+                  title="Skill 节点选项"
+                  schema={inputSchema}
+                  uiSchema={uiSchema}
+                  onChange={(schema, nextUiSchema) => {
+                    setInputSchema(schema);
+                    setUiSchema(nextUiSchema);
+                  }}
+                />
+              </section>
+            </div>
+            <footer className="skill-builder-footer">
+              {error && (
+                <div className="modal-error">
+                  <CircleAlert size={14} /> {error}
+                </div>
+              )}
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={onClose}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={busy}
+                onClick={() => void submit()}
+              >
+                {busy ? (
+                  <LoaderCircle size={15} className="spin" />
+                ) : (
+                  <Code2 size={15} />
+                )}
+                {initial ? "保存并同步" : "创建并同步"}
+              </button>
+            </footer>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 }
@@ -3389,3 +1819,4 @@ function formatTime(value: string) {
     minute: "2-digit",
   }).format(date);
 }
+

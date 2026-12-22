@@ -84,6 +84,13 @@ step("策略自测（command-policy 69 条）", () => {
 step("类型检查 tsc --noEmit", () =>
   runNode([join(ROOT, "node_modules", "typescript", "bin", "tsc"), "--noEmit"]));
 
+// 2.5) 协议 schema / 生成类型必须与 agent-wire.ts 同步（P0 协议层门禁）
+step("协议 schema 同步（gen-agent-protocol --check）", () => {
+  const file = join(ROOT, "scripts", "gen-agent-protocol.mjs");
+  if (!existsSync(file)) return { ok: false, out: "缺少 scripts/gen-agent-protocol.mjs" };
+  return runNode([file, "--check"]);
+});
+
 // 3) 构建
 if (!FAST) {
   step("构建 vinext build", () => runNode([join(ROOT, "node_modules", "vinext", "dist", "cli.js"), "build"]));
@@ -91,8 +98,8 @@ if (!FAST) {
   say("\n⏭ 构建（--fast 跳过）");
 }
 
-// 4) 全量测试
-step("全量测试 tests/*.test.mjs", () => {
+// 4) 全量测试（含 P0 关键路径、协议、恢复幂等与 Windows 沙箱纵深攻防）
+step("全量测试 tests/*.test.mjs（含 P0 关键路径与 Windows 沙箱攻防）", () => {
   const files = readdirSync(join(ROOT, "tests"))
     .filter((f) => f.endsWith(".test.mjs"))
     .map((f) => join("tests", f));
